@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+    <link rel="stylesheet" href="summon.css" />
+    <title>Dragons</title>
+  </head>
+  <body>
+    <div class="card">
+      <header>
+        <h1 id="title">Summon / Send Away</h1>
+        <p id="hint">Counting dragons…</p>
+      </header>
+
+      <div class="stepper">
+        <button type="button" class="step" id="minus" aria-label="Fewer">−</button>
+        <div class="field">
+          <input id="n" type="number" value="1" min="0" max="7" step="1" inputmode="numeric" />
+          <span id="unit"></span>
+        </div>
+        <button type="button" class="step" id="plus" aria-label="More">+</button>
+      </div>
+
+      <footer>
+        <button type="button" class="ghost" id="cancel">Cancel</button>
+        <button type="button" class="primary" id="ok">Summon</button>
+      </footer>
+    </div>
+    <script src="summon.js"></script>
+  </body>
+</html>

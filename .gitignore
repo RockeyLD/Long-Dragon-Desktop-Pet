@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+installer/
+.tmp/
+.workbuddy/
+.DS_Store
+build/_trash/
+build/paths/
+build/probe2/
+build/probe.app/
+build/shots/
+build/icon.iconset/
+gxbilc_5

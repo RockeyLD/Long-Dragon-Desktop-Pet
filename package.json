@@ -1,0 +1,52 @@
+{
+  "name": "long-dragon-desktop-pet",
+  "productName": "Long Dragon",
+  "version": "0.2.0",
+  "description": "A transparent always-on-top desktop pet dragon.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "bash bin/run.sh",
+    "dev": "bash bin/run.sh --dev",
+    "dist": "electron-builder --mac dmg --win nsis",
+    "dist:mac": "electron-builder --mac dmg",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "author": "RockeyLD",
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0",
+    "png2icons": "^2.0.1"
+  },
+  "build": {
+    "appId": "com.rockeyld.longdragon",
+    "productName": "Long Dragon",
+    "directories": {
+      "output": "installer",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "!**/*.md"
+    ],
+    "mac": {
+      "target": "dmg",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "category": "public.app-category.entertainment"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "runAfterFinish": true
+    }
+  }
+}
