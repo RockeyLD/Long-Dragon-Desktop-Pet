@@ -13,7 +13,7 @@ A little dragon that lives on your screen: it walks, flies, breathes fire, climb
 | Your computer | File | How |
 | --- | --- | --- |
 | 🪟 Windows | `Long Dragon Setup x.x.x.exe` | Double-click → done. A shortcut appears on your desktop. |
-| 🍎 macOS | `Long Dragon-x.x.x.dmg` | Open the dmg, drag the dragon into Applications. |
+| 🍎 macOS | `Long Dragon-x.x.x-arm64-mac.zip` | Unzip, drag the dragon into Applications. (Apple Silicon; Intel Macs use Rosetta or run from source.) |
 
 > **Where is the download?** Open the Releases link above, scroll to the **Assets** section at the bottom of the release, and click the file name.
 >
@@ -37,7 +37,7 @@ A little dragon that lives on your screen: it walks, flies, breathes fire, climb
 ```bash
 npm install
 npm start          # run directly
-npm run dist       # build macOS dmg + Windows exe installers (output in installer/)
+npm run dist       # build macOS zip + Windows exe installers (output in installer/)
 ```
 
 ## 📄 License

@@ -7,9 +7,9 @@
   "scripts": {
     "start": "bash bin/run.sh",
     "dev": "bash bin/run.sh --dev",
-    "dist": "electron-builder --mac dmg --win nsis",
-    "dist:mac": "electron-builder --mac dmg",
-    "dist:win": "electron-builder --win nsis"
+    "dist": "electron-builder --mac zip --win nsis --x64",
+    "dist:mac": "electron-builder --mac zip",
+    "dist:win": "electron-builder --win nsis --x64"
   },
   "author": "RockeyLD",
   "license": "MIT",
@@ -32,7 +32,7 @@
       "!**/*.md"
     ],
     "mac": {
-      "target": "dmg",
+      "target": "zip",
       "icon": "build/icon.icns",
       "identity": null,
       "category": "public.app-category.entertainment"

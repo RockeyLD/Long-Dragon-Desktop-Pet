@@ -13,7 +13,7 @@
 | 你的电脑 | 下载哪个文件 | 怎么装 |
 | --- | --- | --- |
 | 🪟 Windows | `Long Dragon Setup x.x.x.exe` | 双击安装，装完自动启动，桌面会有图标 |
-| 🍎 macOS | `Long Dragon-x.x.x.dmg` | 打开 dmg，把龙拖进 Applications |
+| 🍎 macOS | `Long Dragon-x.x.x-arm64-mac.zip` | 解压 zip，把龙拖进 Applications（Apple Silicon 芯片） |
 
 > **找不到下载入口？** 打开上面的 Releases 链接，页面底部 **Assets** 一栏里就是安装包，点文件名即可下载。
 >
