@@ -54,8 +54,12 @@ const WALL_WEIGHTS = {
 };
 const WALL_STAY = [10000, 24000]; // 在墙上待多久自己掉下来（用户要求：顶上待一会儿要掉）
 const WALL_AIR_GAP = 46; // 飞行时离屏幕边这么近才算「贴着边飞」
-const WALL_STICK_CHANCE = 0.006; // 每帧概率：贴边悬停约 2~3 秒内会吸上（「有时候」）
+const WALL_STICK_CHANCE = 0.02; // 每帧概率：贴边悬停约 1 秒内就会吸上（「有时候」）
 const WALL_COOLDOWN = 15000; // 下墙后这么久之内不再自动吸墙，防止反复横跳
+const WIND_DRAG = 0.55; // 抛体水平风阻（每秒衰减比例）
+const LEAP_JUMP = [520, 760]; // 扑墙起跳初速 → 跳起约 84~180px 的扑击弧线
+const LEAP_VX_MIN = 420; // 扑墙水平初速下限：贴边瞬间就能触发撞墙吸附
+const LEAP_VX_MAX = 1600; // 上限：超大屏（外接显示器）扑远边也不至于温柔得滑稽
 
 // 伸展：头 / 身子 / 尾巴 轮流「抬起来 → 砸下去」，动作全部由渲染层变形完成，
 // 主进程只负责选哪一段伸、伸多久（顺便把窗口撑高一点，不然抬起来就被上边缘切掉）
@@ -72,6 +76,7 @@ const PHASES = {
       breathe: 0.11,
       look: 0.09,
       hop: 0.06,
+      leapWall: 0.06,
       crouch: 0.05,
       rest: 0.04,
       stretchHead: 0.06,
@@ -107,6 +112,7 @@ const STATES = [
   'dash',
   'crouch',
   'fly',
+  'leapWall',
   'stretchHead',
   'stretchBody',
   'stretchTail',
@@ -117,6 +123,7 @@ const LIVELY = {
   walk: 1,
   look: 1,
   hop: 1,
+  leapWall: 1,
   dash: 1,
   breathe: 1,
   fly: 1,
@@ -207,6 +214,10 @@ function enterState(roam, now, key) {
     case 'hop':
       roam.stateDuration = rand(700, 1200, roam.rng);
       break;
+    case 'leapWall':
+      // 扑墙全程：起跳 → 弧线飞向屏幕边 → 撞上吸附（吸附后由墙逻辑接管）
+      roam.stateDuration = rand(1100, 1800, roam.rng);
+      break;
     case 'stretchHead':
     case 'stretchBody':
     case 'stretchTail':
@@ -253,9 +264,11 @@ function nextState(roam, now) {
   }
   let key = pickWeighted(PHASES[roam.phase].weights, roam.rng);
   // 同一个动作不连着来两次，中间夹个别的（冲刺完顺势喘口气）
-  if (roam.state === key && (key === 'dash' || key === 'breathe' || key === 'hop' || key === 'fly')) {
+  if (roam.state === key && (key === 'dash' || key === 'breathe' || key === 'hop' || key === 'fly' || key === 'leapWall')) {
     key = 'look';
   }
+  // 刚被从墙上扯下来/自己掉下来不久：别马上又扑回去
+  if (key === 'leapWall' && now < roam.wallCooldownUntil) key = 'walk';
   // 刚伸过同一处就别马上再伸同一处，换个部位
   if (roam.state === key && key.indexOf('stretch') === 0) {
     key = STRETCH[(STRETCH.indexOf(key) + 1) % STRETCH.length];
@@ -274,6 +287,29 @@ function hop(roam) {
   roam.glide = false; // 小跳是真跳，别把滑翔的降速封顶带进来
   roam.lift = 0;
   roam.liftV = HOP_SPEED;
+}
+
+// 自己扑墙：看准最近的一侧屏幕边，蹬地起跳、张开翅膀扑过去。
+// thrown = true 复用抛体的「撞墙即吸」—— 扑得再猛也是稳稳贴上，不会弹回来。
+// 水平初速按「到边距离 ÷ 空中滑行距离系数」反推，保证落地前一定够到边；
+// 万一还是差一口气（超宽屏），正常落地不穿帮
+function leap(roam, pos, bounds, now) {
+  const side = pos.x - bounds.minX <= bounds.maxX - pos.x ? 'left' : 'right';
+  const dist = side === 'left' ? pos.x - bounds.minX : bounds.maxX - pos.x;
+  const dir = side === 'left' ? -1 : 1;
+  const liftV = rand(LEAP_JUMP[0], LEAP_JUMP[1], roam.rng);
+  const airTime = (2 * liftV) / GRAVITY; // 弹道全程（不算滑翔降速封顶）
+  const reach = (1 - Math.exp(-WIND_DRAG * airTime)) / WIND_DRAG; // 这段时间水平能滑多远（系数）
+  roam.dir = dir;
+  roam.facing = dir;
+  roam.inAir = true;
+  roam.glide = true;
+  roam.lift = 0;
+  roam.liftV = liftV;
+  // ÷0.85：留 15% 余量，保证落地前一两帧就贴到边（贴边瞬间触发撞墙吸附）
+  roam.vx = dir * clamp(dist / (reach * 0.85), LEAP_VX_MIN, LEAP_VX_MAX);
+  roam.thrown = true;
+  roam.state = 'leapWall';
 }
 
 // 手动喷火：动作全部停住 —— 龙还在走的话，火的位置会跟着窗口飘。
@@ -723,7 +759,7 @@ function step(roam, pos, bounds, dt, now, active) {
   const moving = active && (roam.state === 'walk' || roam.state === 'dash');
   if (roam.thrown && roam.inAir) {
     // 抛体：空中只有轻微风阻，惯性要能带着龙甩出去大半个屏幕
-    roam.vx *= Math.max(0, 1 - dt * 0.55);
+    roam.vx *= Math.max(0, 1 - dt * WIND_DRAG);
   } else if (moving) {
     const k = Math.min(1, dt * (roam.state === 'dash' ? 7.5 : 3.5));
     roam.vx += (roam.dir * roam.speed - roam.vx) * k;
@@ -735,6 +771,12 @@ function step(roam, pos, bounds, dt, now, active) {
   }
 
   if (active && roam.state === 'hop' && !roam.inAir) hop(roam);
+
+  // 扑墙起跳（进入状态的同帧蹬地；假边界/冷却期改回走路，不白扑）
+  if (active && roam.state === 'leapWall' && !roam.inAir) {
+    if (bounds.canStick && now >= roam.wallCooldownUntil) leap(roam, pos, bounds, now);
+    else enterState(roam, now, 'walk');
+  }
 
   let x = pos.x + roam.vx * dt;
   // 甩出去撞墙：不用概率，撞上就吸（左右墙）。必须放在弹回逻辑之前 ——
