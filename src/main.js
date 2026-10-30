@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, screen, Menu, Tray, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, Menu, Tray, nativeImage, dialog, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const roamCore = require('./roam');
@@ -71,6 +71,7 @@ const TEXT = {
     lineup: 'Line them up in a row',
     size: 'Size',
     pinned: 'Always on top',
+    checkUpdates: 'Check for updates…',
     quit: 'Quit Long Dragon',
   },
   zh: {
@@ -82,6 +83,7 @@ const TEXT = {
     lineup: '让它们回来站成一排',
     size: '体型',
     pinned: '始终置顶',
+    checkUpdates: '检查更新…',
     quit: '退出 Long Dragon',
   },
 };
@@ -1029,6 +1031,16 @@ function buildMenuTemplate() {
         { label: '中文', type: 'radio', checked: state.lang === 'zh', click: () => setLang('zh') },
       ],
     },
+    {
+      label: tr('checkUpdates'),
+      click: () => {
+        if (!app.isPackaged) return; // dev 下没有更新元数据
+        manualUpdateCheck = true;
+        autoUpdater.checkForUpdates().catch(() => {
+          manualUpdateCheck = false;
+        });
+      },
+    },
     { type: 'separator' },
     {
       label: tr('quit'),
@@ -1047,6 +1059,68 @@ function popupContextMenu(win) {
 
 function summonWindowForMenu() {
   return BrowserWindow.getFocusedWindow() || (pets[0] && pets[0].win) || null;
+}
+
+// ---------------------------------------------------------------- 自动更新
+// GitHub Releases 渠道：启动后自动检查。
+// Windows：静默下载，退出时自动装（NSIS 未签名也支持）。
+// macOS：没有付费证书装不了应用内自动更新，发现新版就弹窗带用户去下载页。
+const { autoUpdater } = require('electron-updater');
+const RELEASES_URL = 'https://github.com/RockeyLD/long-dragon-desktop-pet/releases/latest';
+let manualUpdateCheck = false;
+
+function sayUpdate(text) {
+  dialog.showMessageBox({
+    type: 'info',
+    message: text,
+    buttons: [state.lang === 'zh' ? '好' : 'OK'],
+  });
+}
+
+function setupAutoUpdater() {
+  // dev 里跑没有 app-update.yml，会直接抛错——只有打包版才启用
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = process.platform === 'win32';
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('update-downloaded', () => {
+    sayUpdate(state.lang === 'zh' ? '新版本已下载，退出 Long Dragon 时会自动安装。' : 'Update downloaded — it will install next time you quit Long Dragon.');
+  });
+
+  autoUpdater.on('update-available', () => {
+    if (process.platform === 'win32') return; // Windows 走上面的自动下载
+    dialog
+      .showMessageBox({
+        type: 'info',
+        message: state.lang === 'zh' ? '发现新版本，去下载页装最新版？' : 'A new version is available. Open the download page?',
+        buttons: state.lang === 'zh' ? ['去下载', '先不了'] : ['Open page', 'Not now'],
+        defaultId: 0,
+      })
+      .then(({ response }) => {
+        if (response === 0) shell.openExternal(RELEASES_URL);
+      });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    if (manualUpdateCheck) {
+      manualUpdateCheck = false;
+      sayUpdate(state.lang === 'zh' ? '已经是最新版本。' : "You're on the latest version.");
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    if (manualUpdateCheck) {
+      manualUpdateCheck = false;
+      sayUpdate(state.lang === 'zh' ? '检查更新失败（可能没联网）。' : 'Update check failed (are you online?).');
+    }
+    console.error('[updater]', err && err.message ? err.message : err);
+  });
+
+  // 启动 8 秒后自动检查，别抢开屏的资源
+  setTimeout(() => {
+    manualUpdateCheck = false;
+    autoUpdater.checkForUpdates().catch(() => {});
+  }, 8000);
 }
 
 // ---------------------------------------------------------------- 托盘
@@ -1156,6 +1230,7 @@ if (!gotLock) {
     createTray();
     startLoop();
     setInterval(flushIfDirty, 3000);
+    setupAutoUpdater();
 
     // 开发期开关：PET_SUMMON=3 一次召唤三条；PET_SLEEP=1 直接哄睡；PET_SUMMON_UI=1 打开召唤面板
     if (process.env.PET_SUMMON) addPets(Number(process.env.PET_SUMMON) || 0);

@@ -1,7 +1,7 @@
 {
   "name": "long-dragon-desktop-pet",
   "productName": "Long Dragon",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A transparent always-on-top desktop pet dragon.",
   "main": "src/main.js",
   "scripts": {
@@ -25,6 +25,11 @@
     "directories": {
       "output": "installer",
       "buildResources": "build"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "RockeyLD",
+      "repo": "long-dragon-desktop-pet"
     },
     "files": [
       "src/**/*",
