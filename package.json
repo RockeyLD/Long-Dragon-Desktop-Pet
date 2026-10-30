@@ -1,7 +1,7 @@
 {
   "name": "long-dragon-desktop-pet",
-  "productName": "Long Dragon",
-  "version": "0.2.1",
+  "productName": "Long Dragon Desktop Pet",
+  "version": "0.2.2",
   "description": "A transparent always-on-top desktop pet dragon.",
   "main": "src/main.js",
   "scripts": {
@@ -21,7 +21,7 @@
   },
   "build": {
     "appId": "com.rockeyld.longdragon",
-    "productName": "Long Dragon",
+    "productName": "Long Dragon Desktop Pet",
     "directories": {
       "output": "installer",
       "buildResources": "build"

@@ -12,14 +12,14 @@ A little dragon that lives on your screen: it walks, flies, breathes fire, climb
 
 | Your computer | File | How |
 | --- | --- | --- |
-| 🪟 Windows | `Long Dragon Setup x.x.x.exe` | Double-click → done. A shortcut appears on your desktop. |
-| 🍎 macOS | `Long Dragon-x.x.x-arm64-mac.zip` | Unzip, drag the dragon into Applications. (Apple Silicon; Intel Macs use Rosetta or run from source.) |
+| 🪟 Windows | `Long-Dragon-Desktop-Pet-Setup-x.x.x.exe` | Double-click → done. A shortcut appears on your desktop. |
+| 🍎 macOS | `Long-Dragon-Desktop-Pet-x.x.x-arm64-mac.zip` | Unzip, drag the dragon into Applications. (Apple Silicon; Intel Macs use Rosetta or run from source.) |
 
 > **Where is the download?** Open the Releases link above, scroll to the **Assets** section at the bottom of the release, and click the file name.
 >
 > **Windows:** can't see the dragon? Check the **system tray** (bottom-right, maybe under the `^` overflow) for the dragon icon — right-click it for all options.
 >
-> **macOS:** "Apple cannot verify Long Dragon"? Click **Done** (don't trash it), then open **System Settings → Privacy & Security** — scroll to the bottom and click **Open Anyway**. Only needed the first time (the build is ad-hoc signed, no paid Apple certificate).
+> **macOS:** "Apple cannot verify Long Dragon Desktop Pet"? Click **Done** (don't trash it), then open **System Settings → Privacy & Security** — scroll to the bottom and click **Open Anyway**. Only needed the first time (the build is ad-hoc signed, no paid Apple certificate).
 
 ## ✨ What it does
 

@@ -72,7 +72,7 @@ const TEXT = {
     size: 'Size',
     pinned: 'Always on top',
     checkUpdates: 'Check for updates…',
-    quit: 'Quit Long Dragon',
+    quit: 'Quit Long Dragon Desktop Pet',
   },
   zh: {
     sleep: () => '哄它们睡觉（会缩小一半）',
@@ -84,7 +84,7 @@ const TEXT = {
     size: '体型',
     pinned: '始终置顶',
     checkUpdates: '检查更新…',
-    quit: '退出 Long Dragon',
+    quit: '退出 Long Dragon Desktop Pet',
   },
 };
 
@@ -1084,7 +1084,7 @@ function setupAutoUpdater() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('update-downloaded', () => {
-    sayUpdate(state.lang === 'zh' ? '新版本已下载，退出 Long Dragon 时会自动安装。' : 'Update downloaded — it will install next time you quit Long Dragon.');
+    sayUpdate(state.lang === 'zh' ? '新版本已下载，退出 Long Dragon Desktop Pet 时会自动安装。' : 'Update downloaded — it will install next time you quit Long Dragon Desktop Pet.');
   });
 
   autoUpdater.on('update-available', () => {
@@ -1129,7 +1129,7 @@ function createTray() {
   const image = nativeImage.createFromPath(iconPath);
   image.setTemplateImage(true);
   tray = new Tray(image);
-  tray.setToolTip('Long Dragon');
+  tray.setToolTip('Long Dragon Desktop Pet');
   refreshTrayMenu();
 }
 
