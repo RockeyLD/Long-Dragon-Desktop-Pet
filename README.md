@@ -40,6 +40,10 @@ npm start          # run directly
 npm run dist       # build macOS zip + Windows exe installers (output in installer/)
 ```
 
+## ⚠️ Disclaimer
+
+This software is provided "as is", without warranty of any kind. The author is **not liable for any loss or damage** arising from any inappropriate or improper use of this software.
+
 ## 📄 License
 
 MIT © RockeyLD

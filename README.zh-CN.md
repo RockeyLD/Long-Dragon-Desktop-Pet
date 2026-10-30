@@ -37,8 +37,12 @@
 ```bash
 npm install
 npm start          # 直接跑
-npm run dist       # 打出 macOS dmg + Windows exe 安装包（在 installer/ 目录）
+npm run dist       # 打出 macOS zip + Windows exe 安装包（在 installer/ 目录）
 ```
+
+## ⚠️ 免责声明
+
+本软件按“现状”提供，不作任何形式的保证。对于因任何不合适、不当的使用方式造成的任何损失或损害，作者**概不负责**。
 
 ## 📄 License
 
