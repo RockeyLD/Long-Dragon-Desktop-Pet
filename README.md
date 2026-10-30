@@ -19,7 +19,7 @@ A little dragon that lives on your screen: it walks, flies, breathes fire, climb
 >
 > **Windows:** can't see the dragon? Check the **system tray** (bottom-right, maybe under the `^` overflow) for the dragon icon — right-click it for all options.
 >
-> **macOS:** "can't be opened because it is from an unidentified developer"? Right-click the app in Applications → **Open** → **Open**. Only needed the first time (the build is not notarized).
+> **macOS:** "Apple cannot verify Long Dragon"? Click **Done** (don't trash it), then open **System Settings → Privacy & Security** — scroll to the bottom and click **Open Anyway**. Only needed the first time (the build is ad-hoc signed, no paid Apple certificate).
 
 ## ✨ What it does
 

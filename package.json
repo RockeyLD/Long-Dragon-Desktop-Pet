@@ -31,6 +31,7 @@
       "assets/**/*",
       "!**/*.md"
     ],
+    "afterPack": "build/afterPack.js",
     "mac": {
       "target": "zip",
       "icon": "build/icon.icns",
@@ -48,5 +49,8 @@
       "createDesktopShortcut": true,
       "runAfterFinish": true
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }
