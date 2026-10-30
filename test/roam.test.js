@@ -762,6 +762,29 @@ for (const key of ['breathe', 'crouch']) {
   check('扑墙：冷却期内不会自己扑墙', !sawLeap, '');
 }
 
+// 扑顶：30% 概率原地蹿上天花板（轮换种子直到触发顶部分支）
+{
+  let stuckTop = false;
+  let tries = 0;
+  for (let t = 0; t < 40 && !stuckTop; t++) {
+    tries++;
+    const roam = roamCore.createRoam(lcg(20261115 + t));
+    let now = 0;
+    let pos = { x: 500, y: BOUNDS.maxY };
+    now += DT * 1000;
+    const r0 = roamCore.step(roam, pos, { ...BOUNDS, canStick: true }, DT, now, true);
+    pos = { x: r0.x, y: r0.y };
+    roamCore.enterState(roam, now, 'leapWall');
+    for (let i = 0; i < 60 * 4 && !roam.wall && (roam.inAir || i < 2); i++) {
+      now += DT * 1000;
+      const r = roamCore.step(roam, pos, { ...BOUNDS, canStick: true }, DT, now, true);
+      pos = { x: r.x, y: r.y };
+    }
+    if (roam.wall === 'top') stuckTop = true;
+  }
+  check('扑墙：偶尔扑顶并吸上天花板', stuckTop, `试了 ${tries} 个种子`);
+}
+
 const failed = results.filter((r) => !r.pass);
 console.log(`\n===== ${results.length - failed.length}/${results.length} 通过 =====`);
 process.exit(failed.length ? 1 : 0);

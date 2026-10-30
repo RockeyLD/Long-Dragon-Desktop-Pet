@@ -289,11 +289,25 @@ function hop(roam) {
   roam.liftV = HOP_SPEED;
 }
 
-// 自己扑墙：看准最近的一侧屏幕边，蹬地起跳、张开翅膀扑过去。
+// 自己扑墙/扑顶：70% 看准最近的一侧屏幕边扑过去，30% 原地火箭跳蹿上天花板。
 // thrown = true 复用抛体的「撞墙即吸」—— 扑得再猛也是稳稳贴上，不会弹回来。
 // 水平初速按「到边距离 ÷ 空中滑行距离系数」反推，保证落地前一定够到边；
-// 万一还是差一口气（超宽屏），正常落地不穿帮
+// 扑顶的起跳初速按屏高反推再留 15% 余量，保证顶到天花板；万一差一口气就正常落地，不穿帮
 function leap(roam, pos, bounds, now) {
+  const spanY = bounds.maxY - bounds.minY;
+  if (spanY > 0 && roam.rng() < 0.3) {
+    // 扑顶：蹬地蹿上天花板，水平稍微歪一点，不像火箭发射
+    roam.dir = roam.rng() < 0.5 ? -1 : 1;
+    roam.facing = roam.dir;
+    roam.inAir = true;
+    roam.glide = true;
+    roam.lift = 0;
+    roam.liftV = clamp(Math.sqrt(2 * GRAVITY * spanY * 1.15), 0, 3200);
+    roam.vx = roam.dir * rand(60, 140, roam.rng);
+    roam.thrown = true;
+    roam.state = 'leapWall';
+    return;
+  }
   const side = pos.x - bounds.minX <= bounds.maxX - pos.x ? 'left' : 'right';
   const dist = side === 'left' ? pos.x - bounds.minX : bounds.maxX - pos.x;
   const dir = side === 'left' ? -1 : 1;
