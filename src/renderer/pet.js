@@ -103,6 +103,10 @@ let breathLeft = 0;
 let breathTotal = 0;
 let breathAcc = 0;
 
+// 火焰随体型缩放：以 S（320px）为基准，大小龙的火一样「凶」。
+// 下限 0.45：很小（sleepy 压缩后）的火苗也别细成一根线
+const fireK = () => clamp(st.W / 320, 0.45, 2.2);
+
 // ------------------------------------------------------------ 工具
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -266,17 +270,18 @@ function setIgnore(shouldIgnore) {
 function spawnPuff() {
   const m = mouthWorld();
   const dir = forwardDir();
-  for (let i = 0; i < 14; i++) {
+  const k = fireK();
+  for (let i = 0; i < Math.max(6, Math.round(14 * k)); i++) {
     const spread = rand(-0.42, 0.42);
-    const speed = rand(130, 250);
+    const speed = rand(130, 250) * k;
     flames.push({
-      x: m.x + dir * rand(0, 5),
-      y: m.y + rand(-3, 3),
+      x: m.x + dir * rand(0, 5) * k,
+      y: m.y + rand(-3, 3) * k,
       vx: dir * speed * Math.cos(spread),
-      vy: speed * Math.sin(spread) * 0.7 - rand(0, 25),
+      vy: speed * Math.sin(spread) * 0.7 - rand(0, 25) * k,
       life: 0,
       max: rand(0.3, 0.5),
-      r: rand(4, 9),
+      r: rand(4, 9) * k,
       jet: false,
     });
   }
@@ -287,17 +292,18 @@ function spawnJet() {
   const m = mouthWorld();
   const dir = forwardDir();
   const k = 0.55 + 0.45 * Math.random();
+  const fk = fireK();
   const spread = rand(-0.22, 0.22) * k;
-  const speed = rand(340, 760) * k;
+  const speed = rand(340, 760) * k * fk;
   flames.push({
-    x: m.x + dir * rand(1, 12),
-    y: m.y + rand(-2.5, 2.5),
+    x: m.x + dir * rand(1, 12) * fk,
+    y: m.y + rand(-2.5, 2.5) * fk,
     vx: dir * speed * Math.cos(spread),
-    vy: speed * Math.sin(spread) * 0.5 - rand(8, 40),
+    vy: speed * Math.sin(spread) * 0.5 - rand(8, 40) * fk,
     life: 0,
     max: rand(0.34, 0.68),
     // 粒子小而密 → 连成一条火舌；大而稀就会散成一串珠子
-    r: rand(5, 9.5) * (0.85 + 0.3 * k),
+    r: rand(5, 9.5) * (0.85 + 0.3 * k) * fk,
     jet: true,
   });
 }
@@ -309,10 +315,10 @@ function startBreath(seconds) {
 }
 
 function updateFlames(dt) {
-  // 喷火期间持续吐火，速率跟动作时长挂钩
+  // 喷火期间持续吐火，速率跟动作时长挂钩；大龙喷得更多
   if (breathLeft > 0) {
     breathLeft = Math.max(0, breathLeft - dt);
-    breathAcc += dt * 420;
+    breathAcc += dt * 420 * fireK();
     while (breathAcc >= 1) {
       spawnJet();
       breathAcc -= 1;
@@ -329,8 +335,8 @@ function updateFlames(dt) {
     f.x += f.vx * dt;
     f.y += f.vy * dt;
     f.vx *= 1 - (f.jet ? 2.2 : 2.2) * dt;
-    // 火是热的，往上飘
-    f.vy = f.vy * (1 - 1.2 * dt) - (f.jet ? 46 : 55) * dt;
+    // 火是热的，往上飘；升力也按体型给，大火苗的弧线才不会被压扁
+    f.vy = f.vy * (1 - 1.2 * dt) - (f.jet ? 46 : 55) * dt * fireK();
   }
 }
 
@@ -408,7 +414,7 @@ function drawMouthGlow() {
   const m = mouthWorld();
   const dir = forwardDir();
   const flicker = 0.82 + 0.18 * Math.sin(clock * 42) + 0.08 * Math.sin(clock * 97);
-  const r = 7 * k * flicker;
+  const r = 7 * fireK() * k * flicker;
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
