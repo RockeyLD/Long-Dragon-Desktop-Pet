@@ -800,7 +800,12 @@ function centerAllPets() {
     pet.x = safe.x;
     pet.y = safe.y;
     pet.roamPos = null;
+    pet.lastMotion = ''; // 强制下一帧 motion 重发，别让渲染层沿用墙上的朝向换算
     roamCore.reset(pet.roam, Date.now());
+    // 关键：渲染层只认 pet:config 里的 wall 字段（决定整条龙旋转着画）。
+    // 窗口已经换回横的了，必须同步告诉它「不在墙上了」，否则它还按
+    // 天花板/侧墙的姿态画 —— 就是「排完队有的龙倒着或断掉」的元凶
+    pet.win.webContents.send('pet:config', getConfig(pet));
   });
   saveState();
 }
