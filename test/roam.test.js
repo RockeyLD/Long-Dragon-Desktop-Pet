@@ -558,7 +558,7 @@ for (const key of ['breathe', 'crouch']) {
     if (r.x !== 100) offWall++;
   }
   check('墙上：窗口 x 永远钉在墙线上', offWall === 0, `偏离帧=${offWall}`);
-  check('墙上：只出爬墙动作表（无 fly/hop/breathe/sleep）', [...states].every((s) => ['walk', 'dash', 'look', 'rest', 'crouch', 'stretchHead', 'stretchBody', 'stretchTail'].includes(s)), [...states].join('/'));
+  check('墙上：只出爬墙动作表（无 fly/hop/sleep）', [...states].every((s) => ['walk', 'dash', 'look', 'rest', 'crouch', 'stretchHead', 'stretchBody', 'stretchTail', 'breathe'].includes(s)), [...states].join('/'));
   check('墙上：沿墙范围被夹住', minAlong >= 200 && maxAlong <= 700, `${Math.round(minAlong)}~${Math.round(maxAlong)}`);
   check('墙上：确实会动', [...states].some((s) => s === 'walk' || s === 'dash'), '');
 }
@@ -675,6 +675,27 @@ for (const key of ['breathe', 'crouch']) {
     pos4 = { x: r.x, y: r.y };
   }
   check('甩：往上甩撞天花板直接吸顶', roam4.wall === 'top', `wall=${roam4.wall}`);
+
+  // 4b) 平着甩（lift0 = 0，龙本来就在地上）：第一帧就判定"落地"，thrown 立刻被清掉。
+  //     撞击窗口（slamUntil）必须保证它还走得到「撞墙即吸」，否则就是先弹回来再自己扑墙
+  //     —— 用户看到的就是「甩过去先愣一下才吸」。
+  const roamFlat = roamCore.createRoam(lcg(20261111));
+  roamCore.throwFrom(roamFlat, -900, 0, 0, 0);
+  let posFlat = { x: 500, y: BOUNDS.maxY };
+  let nowFlat = 0;
+  let bounced = false;
+  let framesFlat = 0;
+  for (let i = 0; i < 60 * 3 && !roamFlat.wall; i++) {
+    const prevX = posFlat.x;
+    nowFlat += DT * 1000;
+    const r = roamCore.step(roamFlat, posFlat, { ...BOUNDS, canStick: true }, DT, nowFlat, true);
+    posFlat = { x: r.x, y: r.y };
+    framesFlat++;
+    if (i > 0 && posFlat.x > prevX + 1) bounced = true; // 撞边弹回去了
+  }
+  check('平甩（贴地）撞左墙当帧吸附', roamFlat.wall === 'left', `wall=${roamFlat.wall} 帧=${framesFlat}`);
+  check('平甩：吸住之前没有弹回过', !bounced, '');
+  check('平甩：吸住时龙身贴地', Math.abs(roamFlat.wallPos - BOUNDS.maxY) < 1, `wallPos=${Math.round(roamFlat.wallPos)}`);
 
   // 5) canStick=false（测试假边界）不吸，撞边只会弹回
   const roam5 = roamCore.createRoam(lcg(20261109));

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('petAPI', {
 
   onConfig: (cb) => ipcRenderer.on('pet:config', (_e, cfg) => cb(cfg)),
   onMotion: (cb) => ipcRenderer.on('pet:motion', (_e, m) => cb(m)),
+  onFireFrame: (cb) => ipcRenderer.on('pet:fire-frame', (_e, fr) => cb(fr)),
   onLanded: (cb) => ipcRenderer.on('pet:landed', () => cb()),
   onDragEnd: (cb) => ipcRenderer.on('pet:drag-end', () => cb()),
 });

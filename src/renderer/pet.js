@@ -85,6 +85,7 @@ const st = {
   dragging: false,
   roaming: true,
   lastIgnore: null,
+  wallShift: 0, // 墙上喷火撑窗的锚点补偿（相对窗口中心，主进程下发）
   // 伸展动作：当前动哪一段、起拍时刻、权重（0 平滑进到 1，切走再落回 0）
   stretchPart: null,
   stretchT0: 0,
@@ -106,6 +107,19 @@ let breathAcc = 0;
 // 火焰随体型缩放：以 S（320px）为基准，大小龙的火一样「凶」。
 // 下限 0.45：很小（sleepy 压缩后）的火苗也别细成一根线
 const fireK = () => clamp(st.W / 320, 0.45, 2.2);
+
+// 火焰射程的「满额」：实测看得见的那段火约 0.65W，按 0.7W 收
+const FIRE_REACH_RATIO = 0.7;
+// 火允许飞到离边界多少像素就收干净（别贴着像素边停）
+const FIRE_EDGE_KEEP = 4;
+// 主进程下发：喷火时窗口在屏幕上的位置 + 工作区（屏幕外的像素画不出来，得自己算余量）
+let fireFrame = null;
+// 截图/测试用的假余量（px），设了就不看 fireFrame
+let roomOverride = null;
+// 这一口火最多能飞多远（本地 px）。不是估的，是射线打到边界算出来的
+let fireLimit = Infinity;
+// 由 fireLimit 推出的射程缩放（0.12~1）
+let fireFit = 1;
 
 // ------------------------------------------------------------ 工具
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -241,9 +255,10 @@ function hitTest(px, py) {
 // 视图锚点：脚底中心在窗口里的位置 + 整条龙的旋转角。
 // 爬墙时把本地坐标系整体转过去：左墙顺时针 90°（脚朝左）、右墙逆时针（脚朝右）、顶上倒挂
 function viewAnchor() {
-  if (st.wall === 'left') return { x: WALL_PAD_FOOT, y: CSS_H / 2, rot: Math.PI / 2 };
-  if (st.wall === 'right') return { x: CSS_W - WALL_PAD_FOOT, y: CSS_H / 2, rot: -Math.PI / 2 };
-  if (st.wall === 'top') return { x: CSS_W / 2, y: WALL_PAD_FOOT, rot: Math.PI };
+  const sh = st.wallShift || 0;
+  if (st.wall === 'left') return { x: WALL_PAD_FOOT, y: CSS_H / 2 + sh, rot: Math.PI / 2 };
+  if (st.wall === 'right') return { x: CSS_W - WALL_PAD_FOOT, y: CSS_H / 2 + sh, rot: -Math.PI / 2 };
+  if (st.wall === 'top') return { x: CSS_W / 2 + sh, y: WALL_PAD_FOOT, rot: Math.PI };
   return { x: CSS_W / 2, y: CSS_H - BOTTOM_PADDING, rot: 0 };
 }
 
@@ -257,6 +272,51 @@ function mouthWorld() {
     // 伸展把头抬起来时，嘴也跟着抬 —— 火必须从抬起来的嘴里出来
     y: sy * (st.H * MOUTH_V - st.H + stretchOffsetAt(MOUTH_U, clock)),
   };
+}
+
+// ------------------------------------------------------------ 火的可用空间
+// 从 (px,py) 沿单位方向 (dx,dy) 打到矩形外面要飞多远。起点假设在矩形里。
+function rayToBox(px, py, dx, dy, x0, y0, x1, y1) {
+  let t = Infinity;
+  if (dx > 1e-6) t = Math.min(t, (x1 - px) / dx);
+  else if (dx < -1e-6) t = Math.min(t, (x0 - px) / dx);
+  if (dy > 1e-6) t = Math.min(t, (y1 - py) / dy);
+  else if (dy < -1e-6) t = Math.min(t, (y0 - py) / dy);
+  return Math.max(0, t);
+}
+
+// 这一口火能飞多远：从嘴沿喷火方向，量到「画布边界」和「屏幕可用区边界」里更近的那个。
+// 画布 = 窗口，窗口的透明边可以伸出屏幕，但屏幕外的像素不会被画出来 —— 所以两个都要量。
+// 爬墙时整个坐标系被旋转了，方向也要跟着转，不能只看水平。
+function rayDistance() {
+  if (roomOverride !== null) return roomOverride;
+  if (!fireFrame) return Infinity;
+
+  const a = viewAnchor();
+  const m = mouthWorld();
+  const rot = a.rot || 0;
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  // 嘴在画布里的位置（画布坐标 = 窗口内容坐标）
+  const ox = a.x + m.x * c - m.y * s;
+  const oy = a.y + m.x * s + m.y * c;
+  // 喷火方向：本地 ±x，转到画布方向
+  const dir = forwardDir();
+  const dx = dir * c;
+  const dy = dir * s;
+
+  const tCanvas = rayToBox(ox, oy, dx, dy, 0, 0, CSS_W, CSS_H);
+  const tScreen = rayToBox(
+    ox,
+    oy,
+    dx,
+    dy,
+    fireFrame.ax - fireFrame.x,
+    fireFrame.ay - fireFrame.y,
+    fireFrame.ax - fireFrame.x + fireFrame.aw,
+    fireFrame.ay - fireFrame.y + fireFrame.ah
+  );
+  return Math.min(tCanvas, tScreen);
 }
 
 // ------------------------------------------------------------ 穿透控制
@@ -273,7 +333,7 @@ function spawnPuff() {
   const k = fireK();
   for (let i = 0; i < Math.max(6, Math.round(14 * k)); i++) {
     const spread = rand(-0.42, 0.42);
-    const speed = rand(130, 250) * k;
+    const speed = rand(130, 250) * k * fireFit;
     flames.push({
       x: m.x + dir * rand(0, 5) * k,
       y: m.y + rand(-3, 3) * k,
@@ -294,7 +354,7 @@ function spawnJet() {
   const k = 0.55 + 0.45 * Math.random();
   const fk = fireK();
   const spread = rand(-0.22, 0.22) * k;
-  const speed = rand(340, 760) * k * fk;
+  const speed = rand(340, 760) * k * fk * fireFit;
   flames.push({
     x: m.x + dir * rand(1, 12) * fk,
     y: m.y + rand(-2.5, 2.5) * fk,
@@ -315,6 +375,17 @@ function startBreath(seconds) {
 }
 
 function updateFlames(dt) {
+  // 贴屏幕边时把火收短 —— 屏幕上画不出来的部分不存在，
+  // 不收短的话就是被屏幕边界一刀切，龙越大被切掉的越多。
+  // 火一点都不能被裁：先算出这一口能飞多远，再按它收射程；
+  // 边界附近还会逐粒淡出（drawFlames），所以哪怕算差几像素也不会出现硬切线
+  const raw = rayDistance();
+  fireLimit = raw === Infinity ? Infinity : Math.max(0, raw - FIRE_EDGE_KEEP);
+  const wantFit = fireLimit === Infinity ? 1 : clamp(fireLimit / (st.W * FIRE_REACH_RATIO), 0.12, 1);
+  // 空中没有火苗时直接到位，别让第一口的几粒火先按满射程飞出去；
+  // 火在飞的时候才做平滑，龙边走边喷也不会一跳一跳
+  fireFit = flames.length ? approach(fireFit, wantFit, 14, dt) : wantFit;
+
   // 喷火期间持续吐火，速率跟动作时长挂钩；大龙喷得更多
   if (breathLeft > 0) {
     breathLeft = Math.max(0, breathLeft - dt);
@@ -338,6 +409,9 @@ function updateFlames(dt) {
     // 火是热的，往上飘；升力也按体型给，大火苗的弧线才不会被压扁
     f.vy = f.vy * (1 - 1.2 * dt) - (f.jet ? 46 : 55) * dt * fireK();
   }
+
+  // 火全散完了就清掉位置信息，下次喷火等主进程重新发（别拿旧位置的余量算）
+  if (breathLeft <= 0 && !flames.length) fireFrame = null;
 }
 
 // 主火柱：一条从嘴里冲出去、末端收尖的焰舌。
@@ -351,7 +425,8 @@ function drawJetCone() {
   const m = mouthWorld();
   const dir = forwardDir();
   const flick = 0.92 + 0.08 * Math.sin(clock * 29);
-  const len = st.W * 0.17 * k * flick;
+  // 火柱也不能顶出能喷的范围
+  const len = Math.min(st.W * 0.17 * k * flick * fireFit, Math.max(0, fireLimit));
   // 半宽很窄：嘴口细、中段略鼓、末端收尖，才不会糊成一团白色棉花糖
   const half = st.H * 0.05 * (0.95 + 0.05 * Math.sin(clock * 37));
   const x0 = m.x + dir * 5;
@@ -381,11 +456,23 @@ function drawFlames() {
   if (!flames.length) return;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
+  const m = mouthWorld();
+  const dir = forwardDir();
+  const capped = fireLimit !== Infinity;
   for (const f of flames) {
     const k = f.life / f.max;
     // 火焰粒子越老越大越淡（扩散、冷却），而不是缩小
     const r = f.r * (f.jet ? 0.8 + 0.9 * k : 1 - k * 0.5);
-    const a = (1 - k * 0.8) * (f.jet ? 0.42 : 0.85);
+    let a = (1 - k * 0.8) * (f.jet ? 0.42 : 0.85);
+    // 快到边界就淡出去：宁可让火「用尽」，也不让屏幕给它切一刀
+    if (capped) {
+      const ahead = (f.x - m.x) * dir; // 沿喷火方向飞了多远（本地 px）
+      const over = ahead + r - fireLimit;
+      if (over > 0) {
+        a *= clamp(1 - over / r, 0, 1);
+        if (a <= 0.002) continue;
+      }
+    }
     const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
     if (k < 0.2) {
       g.addColorStop(0, `rgba(255, 240, 176, ${a})`);
@@ -414,7 +501,8 @@ function drawMouthGlow() {
   const m = mouthWorld();
   const dir = forwardDir();
   const flicker = 0.82 + 0.18 * Math.sin(clock * 42) + 0.08 * Math.sin(clock * 97);
-  const r = 7 * fireK() * k * flicker;
+  // 嘴口的光团也不许顶出可用空间（贴边时它会缩成一小点，而不是被切）
+  const r = Math.min(7 * fireK() * k * flicker, Math.max(1.5, fireLimit));
 
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
@@ -454,6 +542,8 @@ function poseTargets(state) {
 
 function applyState(state, durationMs) {
   if (!state) return;
+  // 被拎着的时候只乖乖走路：主进程重发的 config/motion 不许把抓起来前的动作续播出来
+  if (st.dragging) state = 'walk';
   st.state = state;
   if (state === 'breathe') startBreath((durationMs || 1100) / 1000);
   else breathLeft = Math.min(breathLeft, 0.18); // 火尾自然收掉，不一刀切断
@@ -604,6 +694,9 @@ window.addEventListener('mousemove', (e) => {
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) {
       dragStarted = true;
       st.dragging = true;
+      // 提起来就走路：别把抓起来前的喷火/冲刺/伸展挂在身上循环
+      st.state = 'walk';
+      breathLeft = Math.min(breathLeft, 0.18);
       document.body.style.cursor = 'grabbing';
       window.petAPI.dragStart();
     }
@@ -637,9 +730,9 @@ window.addEventListener('mouseup', () => {
     document.body.style.cursor = 'grab';
     window.petAPI.dragStop();
   } else if (performance.now() - downTime < 600) {
-    // 戳一下：抖一下 + 喷口小火（墙上不喷火 —— 窗口几何是另一套账）
+    // 戳一下：抖一下 + 喷口小火（墙上也喷 —— 渲染坐标系整体旋转，火跟着坐标走）
     st.squash = 0.45;
-    if (!st.wall) spawnPuff();
+    spawnPuff();
     window.petAPI.poke();
   }
 });
@@ -675,10 +768,9 @@ window.petAPI.onConfig((cfg) => {
   st.roaming = cfg.roaming;
   const wall = cfg.wall || null;
   if (wall !== st.wall) {
-    st.wall = wall;
-    breathLeft = 0; // 墙上不喷火
-    flames.length = 0;
+    st.wall = wall; // 上墙/下墙不清火：火焰画在旋转后的本地坐标系里，跟着龙走
   }
+  st.wallShift = cfg.wallShift || 0;
   if (!cfg.roaming) {
     st.state = 'rest'; // 被叫停就趴着，别保持走路律动
     breathLeft = 0;
@@ -693,6 +785,20 @@ window.petAPI.onConfig((cfg) => {
 window.petAPI.onMotion((m) => {
   if (typeof m.facing === 'number') st.facingTarget = motionFacing(m.facing);
   if (m.state) applyState(m.state, m.duration);
+});
+
+// 喷火期间主进程会持续下发「窗口在屏幕上的位置 + 工作区」，
+// 渲染层拿它算火焰最多能飞多远 —— 屏幕外的像素画不出来，所以火必须自己收。
+window.petAPI.onFireFrame((fr) => {
+  if (!fr) return;
+  fireFrame = {
+    x: Number(fr.x) || 0,
+    y: Number(fr.y) || 0,
+    ax: Number(fr.ax) || 0,
+    ay: Number(fr.ay) || 0,
+    aw: Number(fr.aw) || 0,
+    ah: Number(fr.ah) || 0,
+  };
 });
 
 // 落地：压一下再弹回
@@ -762,6 +868,11 @@ window.__forceFacing = (v) => {
   st.facing = v;
   st.facingTarget = v;
 };
+// 截图/测试用：假装「沿喷火方向只剩 v 像素」（v=Infinity 表示不限）
+window.__setFireRoom = (v) => {
+  const n = Number(v);
+  roomOverride = Number.isFinite(n) ? Math.max(0, n) : null;
+};
 // 检查画面边缘有没有被裁掉的内容（测试用）：返回外圈若干像素里最大的 alpha
 window.__clipProbe = (band) => {
   const b = Math.max(1, band || 2);
@@ -818,9 +929,12 @@ window.__probe = () => ({
   dragging: st.dragging,
   roaming: st.roaming,
   wall: st.wall,
+  wallShift: st.wallShift,
   flames: flames.length,
   jets: flames.filter((f) => f.jet).length,
   flameMaxR: flames.reduce((m, f) => Math.max(m, f.r), 0),
+  fireRoom: fireLimit,
+  fireFit,
   breathLeft,
   breathTotal,
   ghost: pose.dash > 0.12,

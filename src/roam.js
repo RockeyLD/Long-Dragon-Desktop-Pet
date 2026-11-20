@@ -27,10 +27,12 @@ const rand = (a, b, rng) => a + rng() * (b - a);
 const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------------------------------------------------------------- 爬墙
-// 吸附在屏幕左/右边缘或顶上爬。墙上没有重力也没有腾空：fly/hop/breathe 一概不出现，
+// 吸附在屏幕左/右边缘或顶上爬。墙上没有重力也没有腾空：fly/hop 不出现，
 // 离墙 = 整只掉下来，由主进程把坐标换算好再交给 fall()。
-// 墙上坐标仍是「窗口左上角」：左右墙 along = 窗口 y（x 由主进程钉在屏幕边），
-// 顶上 along = 窗口 x。bounds.wall = { side, at, min, max }。
+// 墙上坐标跟地面同一个口径：「龙身」坐标（沿墙那根轴 = 龙身起点，垂直那根由 at 钉死）。
+// 左右墙 along = 龙身 y（x 由主进程钉在屏幕边），顶上 along = 龙身 x。
+// bounds.wall = { side, at, min, max }，min/max 也是龙身坐标 ——
+// 窗口沿墙方向比龙长一个射程，窗口坐标 = 龙身坐标 - along，这一步只在主进程做。
 const WALL_WEIGHTS = {
   active: {
     walk: 0.4,
@@ -41,6 +43,7 @@ const WALL_WEIGHTS = {
     stretchHead: 0.05,
     stretchBody: 0.05,
     stretchTail: 0.04,
+    breathe: 0.07,
   },
   quiet: {
     rest: 0.34,
@@ -54,7 +57,13 @@ const WALL_WEIGHTS = {
 };
 const WALL_STAY = [10000, 24000]; // 在墙上待多久自己掉下来（用户要求：顶上待一会儿要掉）
 const WALL_AIR_GAP = 46; // 飞行时离屏幕边这么近才算「贴着边飞」
-const WALL_STICK_CHANCE = 0.02; // 每帧概率：贴边悬停约 1 秒内就会吸上（「有时候」）
+// 贴边要「停住」这么久才吸：一掠而过不算，真贴着边飞才吸。
+// 以前是每帧 2% 的骰子 → 平均要愣 0.8 秒、最坏两秒才吸上，这就是「吸附有延迟」。
+const WALL_STICK_DWELL = 210; // ms
+// 甩出去之后的「撞击窗口」：这段时间内任何一帧碰到墙/天花板都立刻吸，落地也不算窗口结束。
+// 平着甩（lift0 = 0）第一帧就判定落地、thrown 被清掉，原来「撞墙即吸」的判定永远走不到，
+// 结果就是龙撞到边先弹一下、再自己扑墙才吸上 —— 用户看到的「愣一下」。
+const SLAM_WINDOW = 1500; // ms
 const WALL_COOLDOWN = 15000; // 下墙后这么久之内不再自动吸墙，防止反复横跳
 const WIND_DRAG = 0.55; // 抛体水平风阻（每秒衰减比例）
 const LEAP_JUMP = [520, 760]; // 扑墙起跳初速 → 跳起约 84~180px 的扑击弧线
@@ -173,10 +182,12 @@ function createRoam(rng) {
     wasFlying: false,
     // 爬墙：null = 在地上；'left' / 'right' / 'top' = 吸在哪面墙上
     wall: null,
-    wallPos: 0, // 沿墙坐标（窗口 y 或 x）
+    wallPos: 0, // 龙身沿墙起点（屏幕 y 或 x），不是窗口坐标
     wallUntil: 0, // 什么时候自己掉下来
     wallCooldownUntil: 0, // 下墙后多久之内不再自动吸墙
     thrown: false, // 被甩出去的抛体飞行中（撞墙/顶会吸附，落地恢复）
+    slamUntil: 0, // 甩出去的撞击窗口：这段期间碰到墙/天花板都立刻吸（落地也算）
+    edgeSince: 0, // 从什么时候开始贴着屏幕边飞（贴够 WALL_STICK_DWELL 才吸）
     rng: typeof rng === 'function' ? rng : Math.random,
   };
 }
@@ -340,9 +351,11 @@ function halt(roam, now, ms) {
   roam.flyY = null;
   roam.orbit = null;
   roam.thrown = false;
+  roam.slamUntil = 0;
+  roam.edgeSince = 0;
 }
 
-// 吸上墙：side + 沿墙坐标（主进程换算好的窗口坐标）。
+// 吸上墙：side + 龙身沿墙起点（屏幕坐标，和地面那套 bounds 同一个口径）。
 // 墙上一切腾空/飞行状态清零 —— 重力从此归墙管，直到离开墙为止
 function stickWall(roam, side, along, now) {
   roam.wall = side;
@@ -361,6 +374,8 @@ function stickWall(roam, side, along, now) {
   roam.orbit = null;
   roam.vx = 0;
   roam.thrown = false;
+  roam.slamUntil = 0;
+  roam.edgeSince = 0;
   roam.state = 'rest';
   roam.stateDuration = 900;
   roam.stateUntil = now + 900;
@@ -375,6 +390,8 @@ function leaveWall(roam) {
   roam.wallUntil = 0;
   roam.vx = 0;
   roam.thrown = false;
+  roam.slamUntil = 0;
+  roam.edgeSince = 0;
   roam.inAir = false;
   roam.glide = false;
   roam.lift = 0;
@@ -385,12 +402,16 @@ function leaveWall(roam) {
   roam.orbit = null;
 }
 
-// 飞着飞着贴到边上：偶尔干脆吸上墙（概率卡得很低，刚下墙的冷却期不吸）。
-// 只有 bounds.canStick（主进程的真实屏幕）才允许 —— 单测的假边界不吸，也不消耗随机数。
+// 飞着飞着贴到边上就吸上墙（刚下墙的冷却期不吸）。
+// 判据是「贴着边待够 WALL_STICK_DWELL」而不是掷骰子：一掠而过不吸，
+// 真贴着边飞就立刻贴上去 —— 原来每帧 2% 的骰子平均要愣 0.8 秒才吸。
+// 只有 bounds.canStick（主进程的真实屏幕）才允许 —— 单测的假边界不吸。
 // x/y 是当前位置的显式传入（滑翔段没有 flyX/flyY，不传就用飞行坐标，都不能是 null）
 function maybeStickFromAir(roam, bounds, now, x, y) {
-  if (!bounds.canStick || roam.wall || now < roam.wallCooldownUntil) return;
-  if (roam.flyT < 0.8) return; // 刚起飞别急着吸
+  if (!bounds.canStick || roam.wall || now < roam.wallCooldownUntil) {
+    roam.edgeSince = 0;
+    return;
+  }
   const px = Number.isFinite(x) ? x : roam.flyX;
   const py = Number.isFinite(y) ? y : roam.flyY;
   if (!Number.isFinite(px) || !Number.isFinite(py)) return;
@@ -399,7 +420,16 @@ function maybeStickFromAir(roam, bounds, now, x, y) {
     ['right', bounds.maxX - px],
     ['top', py - bounds.minY],
   ].filter(([, d]) => d < WALL_AIR_GAP);
-  if (!near.length || roam.rng() > WALL_STICK_CHANCE) return;
+  if (!near.length || roam.flyT < 0.35) {
+    // 离边远了 / 刚起飞：重新计时
+    roam.edgeSince = 0;
+    return;
+  }
+  if (!roam.edgeSince) {
+    roam.edgeSince = now;
+    return;
+  }
+  if (now - roam.edgeSince < WALL_STICK_DWELL) return;
   near.sort((a, b) => a[1] - b[1]);
   stickWall(roam, near[0][0], near[0][0] === 'top' ? px : py, now);
 }
@@ -425,6 +455,8 @@ function throwFrom(roam, vx, vy, lift0, now) {
   roam.inAir = true;
   roam.glide = true;
   roam.thrown = true;
+  roam.slamUntil = now + SLAM_WINDOW;
+  roam.edgeSince = 0;
   roam.lift = Math.max(0, lift0 || 0);
   // 手往上甩（vy < 0）就是往上飞；往下摔也允许，但别太快。
   // 上限按「从屏幕中部一甩能够到天花板」定：1450² / (2·1600) ≈ 657px
@@ -443,6 +475,8 @@ function fall(roam, height) {
   roam.glide = false; // 被松手是真掉，不是自己飞下来
   roam.lift = Math.max(0, height);
   roam.liftV = 0;
+  roam.slamUntil = 0; // 慢慢松手不触发撞击吸附
+  roam.edgeSince = 0;
 }
 
 // 被外部摆放到指定位置（拖拽松手、站成一排、换屏幕）：清掉走动惯性，落地后先站一会儿再继续。
@@ -466,6 +500,8 @@ function reset(roam, now) {
   roam.wallPos = 0;
   roam.wallUntil = 0;
   roam.thrown = false;
+  roam.slamUntil = 0;
+  roam.edgeSince = 0;
 }
 
 // 喷火要朝空的那一侧，别对着屏幕边缘把火全喷到框外
@@ -644,7 +680,7 @@ function stepFly(roam, bounds, dt, out) {
 }
 
 // ---------------------------------------------------------------- 爬墙
-// 墙上的动作表：没有 fly/hop/breathe/sleep —— 前两个会腾空，后两个在墙上没意义
+// 墙上的动作表：没有 fly/hop/sleep —— 前两个会腾空；breathe 可以（火沿墙喷，主进程撑窗）
 function nextStateWall(roam, now) {
   if (now >= roam.phaseUntil) {
     roam.phase = roam.phase === 'active' ? 'quiet' : 'active';
@@ -652,7 +688,7 @@ function nextStateWall(roam, now) {
     roam.phaseUntil = now + rand(cfg.min, cfg.max, roam.rng);
   }
   let key = pickWeighted(WALL_WEIGHTS[roam.phase], roam.rng);
-  if (roam.state === key && key === 'dash') key = 'look';
+  if (roam.state === key && (key === 'dash' || key === 'breathe')) key = 'look';
   if (roam.state === key && key.indexOf('stretch') === 0) key = 'look';
   // 歇太久也起来动两下
   if (!LIVELY[key] && now - roam.lastLivelyAt > STILL_QUIET_LIMIT) key = 'walk';
@@ -771,9 +807,16 @@ function step(roam, pos, bounds, dt, now, active) {
 
   // ---------------------------------------------- 水平
   const moving = active && (roam.state === 'walk' || roam.state === 'dash');
+  // 甩出去的「撞击窗口」还没过：这段时间碰到墙/天花板都立刻吸（落地也算）
+  const slamming = roam.slamUntil > now;
   if (roam.thrown && roam.inAir) {
     // 抛体：空中只有轻微风阻，惯性要能带着龙甩出去大半个屏幕
     roam.vx *= Math.max(0, 1 - dt * WIND_DRAG);
+  } else if (slamming && !roam.inAir) {
+    // 甩完已经落地：不是当场刹死，而是贴地滑过去（撞上墙就吸）。
+    // 这一步必须排在 moving 前面 —— 落地后状态机会立刻给个 walk，
+    // 走路分支会把速度往回拉到 30px/s，那股甩出去的劲当场就没了（表现就是「愣一下」）。
+    roam.vx *= Math.max(0, 1 - dt * 0.45);
   } else if (moving) {
     const k = Math.min(1, dt * (roam.state === 'dash' ? 7.5 : 3.5));
     roam.vx += (roam.dir * roam.speed - roam.vx) * k;
@@ -794,8 +837,10 @@ function step(roam, pos, bounds, dt, now, active) {
 
   let x = pos.x + roam.vx * dt;
   // 甩出去撞墙：不用概率，撞上就吸（左右墙）。必须放在弹回逻辑之前 ——
-  // 先弹回的话速度已经被反转，这里再用 vx 方向判断就永远吸不上了（表现为「碰到边框会弹」）
-  if (roam.thrown && !roam.wall && bounds.canStick) {
+  // 先弹回的话速度已经被反转，这里再用 vx 方向判断就永远吸不上了（表现为「碰到边框会弹」）。
+  // 判据用 slamUntil 而不是 thrown：平着甩 lift0 = 0，第一帧就"落地"、thrown 被清掉，
+  // 只用 thrown 的话横向甩出去的龙永远走不到这里（撞到边先弹一下，再自己扑墙才吸）。
+  if ((roam.thrown || slamming) && !roam.wall && bounds.canStick) {
     if (x <= bounds.minX && roam.vx < -60) {
       x = bounds.minX;
       stickWall(roam, 'left', clamp(bounds.maxY - roam.lift, bounds.minY, bounds.maxY), now);
@@ -841,13 +886,15 @@ function step(roam, pos, bounds, dt, now, active) {
   out.y = clamp(bounds.maxY - roam.lift, bounds.minY, bounds.maxY);
 
   // 甩出去撞天花板：吸顶（左右墙在上面水平段已经判过，撞上即吸、不会弹）
-  if (roam.thrown && !roam.wall && bounds.canStick && roam.liftV > 60 && out.y <= bounds.minY + 1) {
+  if ((roam.thrown || slamming) && !roam.wall && bounds.canStick && roam.liftV > 60 && out.y <= bounds.minY + 1) {
     stickWall(roam, 'top', out.x, now);
   }
 
   if (Math.abs(roam.vx) > 5) roam.facing = roam.vx > 0 ? 1 : -1;
   out.facing = roam.facing;
   out.walking = moving && Math.abs(roam.vx) > 4;
+  // 撞击窗口内已经落地的滑行：腿别僵着，看着还是「被甩出去的那股劲」
+  if (slamming && !roam.inAir && Math.abs(roam.vx) > 80) out.walking = true;
   out.running = active && roam.state === 'dash' && Math.abs(roam.vx) > 45;
   out.state = roam.state;
   out.phase = roam.phase;

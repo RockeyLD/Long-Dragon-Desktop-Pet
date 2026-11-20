@@ -20,12 +20,12 @@ const DRAGON_H = Math.round((DRAGON_W * 428) / 1120);
 const STATE = argValue('state', 'walk');
 const FACING = Number(argValue('facing', -1));
 const BG = argValue('bg', '#ffffff');
+// 可选：模拟主进程下发的「喷火可用空间」（嘴到屏幕边的距离）
+const ROOM = argValue('room', '');
 
-// 与主进程一致：普通边距 32/8/8，喷火 1.0W / 0.62H，伸展只把上边距撑到 0.2H
-const FIRE = STATE === 'breathe' || STATE === 'poke';
-const STRETCH = ['stretchHead', 'stretchBody', 'stretchTail'].includes(STATE);
-const SIDE = FIRE ? Math.round(DRAGON_W * 1.0) : 32;
-const TOP = FIRE ? Math.round(DRAGON_H * 0.62) : STRETCH ? Math.round(DRAGON_H * 0.34) : 8;
+// 与主进程一致：窗口尺寸恒定 —— 左右 0.72W、上方 0.62H、下方 8（喷火/伸展都不再换几何）
+const SIDE = Math.round(DRAGON_W * 0.72);
+const TOP = Math.round(DRAGON_H * 0.62);
 const WIDTH = DRAGON_W + SIDE * 2;
 const HEIGHT = DRAGON_H + TOP + 8;
 
@@ -65,6 +65,8 @@ app.whenReady().then(async () => {
     document.body.style.background = '${BG}';
     window.__setWidth && window.__setWidth(${DRAGON_W});
     window.__forceFacing && window.__forceFacing(${FACING});
+    // --room=N 模拟「嘴到屏幕边只剩 N px」：火应该收短，而不是被切掉
+    window.__setFireRoom && window.__setFireRoom(${ROOM === '' ? 'Infinity' : Number(ROOM)});
   `);
 
   // 让它进入指定动作
@@ -85,7 +87,8 @@ app.whenReady().then(async () => {
   const image = await win.webContents.capturePage();
   const suffix = BG === '#ffffff' ? '' : '-dark';
   const phase = argValue('wait', '900');
-  const target = path.join(OUT_DIR, `dragon-${DRAGON_W}-${STATE}-f${FACING}-w${phase}${suffix}.png`);
+  const roomTag = ROOM === '' ? '' : `-room${Number(ROOM)}`;
+  const target = path.join(OUT_DIR, `dragon-${DRAGON_W}-${STATE}-f${FACING}-w${phase}${roomTag}${suffix}.png`);
   fs.writeFileSync(target, image.toPNG());
   console.log('SHOT:', target, `${WIDTH}x${HEIGHT}`);
 

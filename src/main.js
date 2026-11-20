@@ -8,25 +8,27 @@ const roamCore = require('./roam');
 // ---------------------------------------------------------------- 常量
 const DRAGON_RATIO = 428 / 1120; // 素材宽高比
 
-// 窗口分两种尺寸：
-//   normal —— 紧贴龙身，只有几个像素余量，桌面看着干净
-//   fire   —— 喷火时临时撑开，给火焰留出舞台（喷完立刻收回）
-const PAD_NORMAL = { side: 32, top: 8, bottom: 8 };
-// 火柱从嘴里冲出去最远接近一个龙宽（粒子阻力衰减后约 0.9W），
-// 留窄了就会被窗口边缘硬切一刀 —— 所以按 1.0W 给，左右都够。
-const FIRE_SIDE_RATIO = 1.0; // 相对龙宽
-const FIRE_TOP_RATIO = 0.62; // 相对龙高
+// 窗口尺寸**恒定**，喷火/伸展都不再换几何。
+// 换几何的那一瞬间，系统先把窗口挪到新位置、画布要等下一帧才按新尺寸重画，
+// 中间那一帧看到的就是「龙闪到别处又闪回来」——所以按最大需要一次给足：
+//   左右：够火柱飞出去（可见射程约 0.65W，这里给 0.72W）
+//   上方：够喷火抬头、伸展抬身（伸展最大 0.34H，喷火 0.62H）
+const WIN_SIDE_RATIO = 0.72; // 相对龙宽
+const WIN_TOP_RATIO = 0.62; // 相对龙高
+const PAD_BOTTOM = 8;
 // 火停了粒子还要飘 0.7 秒左右，窗口得撑到最后一口火散完再收回，
 // 否则收窗那一瞬间还在空中的火苗会被裁掉
 const FLAME_TAIL = 800;
-// 伸展：头/身子/尾巴要抬起来再砸下去，普通窗口只有 8px 上边距，一抬就顶到框外。
-// 撑高一点给它活动的余地（渲染层最大抬起约 0.075W，龙高约 0.382W，这里给到 0.34H）
-const STRETCH_TOP_RATIO = 0.34;
 // 哪些状态属于「伸展」（ roam 层是唯一来源，别两边各写一份 ）
 const STRETCH_STATES = new Set(roamCore.STRETCH);
-// 伸展动作结束后位移还在衰减，窗口得多撑一会儿
 const STRETCH_TAIL = 320;
 const BOTTOM_GAP = 8; // 龙脚离屏幕可用区底边的距离
+
+// 嘴在素材里的横向位置（和渲染层 MOUTH_U 同值）
+const MOUTH_U = 0.023;
+// 火一点都不能被裁 → 前方没有空间时火会被收成 0，看起来就是「张嘴不喷」。
+// 所以开喷前先量一下：前方不足这个宽度就别对着屏幕边喷，转个身再喷。
+const FIRE_MIN_ROOM_RATIO = 0.34; // 相对龙宽
 
 // 手动哄睡时整体缩到这个比例，趴在角落不挡屏幕
 const SLEEP_SHRINK = 0.5;
@@ -100,36 +102,89 @@ const pets = [];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 // ---------------------------------------------------------------- 尺寸
-// 窗口内的布局：龙水平居中，脚踩在「窗口底边往上 bottom」的位置。
-// side / top 是给火焰和抗锯齿留的透明边。
 function dragonWidth() {
   const base = SCALE_PRESETS[state.scale].width;
   return state.sleepy ? Math.max(120, Math.round(base * SLEEP_SHRINK)) : base;
 }
 
-// mode: 'normal' | 'fire' | 'stretch'（也接受旧的 boolean，true = 喷火）
-function metrics(mode) {
-  const tag = mode === true ? 'fire' : mode === false || mode === undefined ? 'normal' : mode;
+// 窗口内的布局：龙水平居中，脚踩在「窗口底边往上 bottom」的位置。
+// 参数保留只为兼容旧调用点 —— 尺寸已经跟动作无关了（见上方注释）。
+function metrics() {
   const w = dragonWidth();
   const h = Math.round(w * DRAGON_RATIO);
-  let side = PAD_NORMAL.side;
-  let top = PAD_NORMAL.top;
-  if (tag === 'fire') {
-    side = Math.round(w * FIRE_SIDE_RATIO);
-    top = Math.round(h * FIRE_TOP_RATIO);
-  } else if (tag === 'stretch') {
-    // 伸展只往上抬，左右不用撑，窗口只往上长
-    top = Math.max(PAD_NORMAL.top, Math.round(h * STRETCH_TOP_RATIO));
-  }
+  const side = Math.round(w * WIN_SIDE_RATIO);
+  const top = Math.round(h * WIN_TOP_RATIO);
   return {
     w,
     h,
     side,
     top,
-    bottom: PAD_NORMAL.bottom,
+    bottom: PAD_BOTTOM,
     winW: w + side * 2,
-    winH: h + top + PAD_NORMAL.bottom,
+    winH: h + top + PAD_BOTTOM,
   };
+}
+
+// ---------------------------------------------------------------- 火的可用空间
+// 火画在龙自己的窗口里，窗口的透明边可以伸到屏幕外 —— 但屏幕外的像素不会被画出来。
+// 所以「火能飞多远」不是主进程能替渲染层算的（嘴在本地坐标里，爬墙还带旋转），
+// 这里只负责把窗口位置 + 工作区喂过去，渲染层自己射线量距离。
+function sendFireFrame(pet, win) {
+  const b = win.getBounds();
+  const area = pickArea(b.x + b.width / 2, b.y + b.height / 2);
+  const key = `${b.x},${b.y},${b.width},${b.height},${area.x},${area.y},${area.width},${area.height}`;
+  if (key === pet.fireFrameKey) return;
+  pet.fireFrameKey = key;
+  win.webContents.send('pet:fire-frame', {
+    x: b.x,
+    y: b.y,
+    ax: area.x,
+    ay: area.y,
+    aw: area.width,
+    ah: area.height,
+  });
+}
+
+// ---------------------------------------------------------------- 开喷前看方向
+// 嘴 → 喷火方向的屏幕还有多少空间
+function fireRoomAhead(bodyX, area, m, facing) {
+  const mouthX = facing < 0 ? bodyX + m.w * MOUTH_U : bodyX + m.w * (1 - MOUTH_U);
+  return facing < 0 ? mouthX - area.x : area.x + area.width - mouthX;
+}
+
+// 前方贴着屏幕边时，零裁切会把火收成一只张嘴（看起来就是"没喷出来"）。
+// 那就转个身朝空间大的那边喷 —— 龙不会对着墙打喷嚏。
+// 返回 true 表示已经掉了头。
+function faceOpenSide(pet, bodyX, area, m) {
+  const f = pet.roam.facing >= 0 ? 1 : -1;
+  const here = fireRoomAhead(bodyX, area, m, f);
+  if (here >= m.w * FIRE_MIN_ROOM_RATIO) return false;
+  const there = fireRoomAhead(bodyX, area, m, -f);
+  if (there < here + m.w * 0.2) return false; // 两边都窄，掉头也没用
+  pet.roam.facing = -f;
+  pet.roam.dir = -f;
+  return true;
+}
+
+// 墙上的同一件事：火沿着墙（也就是龙身的长轴）喷，方向由 facing 决定。
+// 只有「沿墙方向」会撞到屏幕角，所以只量这一条轴。
+// alongStart = 龙身在墙上那一端的屏幕坐标（顶墙是 x，左右墙是 y）。
+// 返回 true 表示掉了头。
+function faceOpenSideOnWall(pet, alongStart, wall, area, w) {
+  const f = pet.roam.facing >= 0 ? 1 : -1;
+  const min = wall === 'top' ? area.x : area.y;
+  const max = wall === 'top' ? area.x + area.width : area.y + area.height;
+  // 头在两端时嘴的位置（MOUTH_U 贴着龙头那一侧）
+  const mouthAt = (dir) => alongStart + (dir < 0 ? w * MOUTH_U : w * (1 - MOUTH_U));
+  const roomAt = (dir) => (dir < 0 ? mouthAt(dir) - min : max - mouthAt(dir));
+  const here = roomAt(f);
+  if (here >= w * FIRE_MIN_ROOM_RATIO) return false;
+  const there = roomAt(-f);
+  if (there < here + w * 0.2) return false; // 两边都窄，掉头也没用
+  pet.roam.facing = -f;
+  pet.roam.dir = -f;
+  pet.roam.vx = 0; // 别让本帧残留的速度下一帧把朝向又掰回去
+  return true;
 }
 
 // ---------------------------------------------------------------- 爬墙
@@ -142,34 +197,47 @@ const WALL_DROP_COOLDOWN = 15000; // 下墙后多久之内不再自动吸墙（�
 const THROW_MIN = 420; // 松手速度超过这个（px/s）才算「甩」，慢松手只是原地掉下来
 const THROW_MAX = 1450; // 甩速上限，再快也只飞这么快（和 roam 层的 clamp 一致）
 
-// 墙窗口的尺寸：左右墙 = 竖条（宽是龙「厚度」，高是龙「长度」），顶墙 = 横条倒挂
+// 墙窗口的尺寸：左右墙 = 竖条（宽是龙「厚度」，高是龙「长度」），顶墙 = 横条倒挂。
+// 沿墙方向同样一次给足：基础余量 + 喷火需要的射程（窗口尺寸恒定，喷火不再换几何）。
+// along = 龙身两端到窗口边各留多少 → 窗口可以比屏幕还长，龙本体仍然留在屏幕里
+// （跟地面一样：约束的是龙身，不是窗口）。
 function wallMetrics(wall) {
   const w = dragonWidth();
   const h = Math.round(w * DRAGON_RATIO);
   const back = Math.round(w * 0.16) + 22; // 背侧余量：BODY_PAD + 伸展抬头 + 波浪，见渲染层
+  const along = WALL_PAD_LEN + Math.round(w * WIN_SIDE_RATIO);
   if (wall === 'top') {
-    return { w, h, winW: w + WALL_PAD_LEN * 2, winH: h + WALL_PAD_FOOT + back };
+    return { w, h, along, winW: w + along * 2, winH: h + WALL_PAD_FOOT + back };
   }
-  return { w, h, winW: h + WALL_PAD_FOOT + back, winH: w + WALL_PAD_LEN * 2 };
+  return { w, h, along, winW: h + WALL_PAD_FOOT + back, winH: w + along * 2 };
 }
 
-// 墙窗口该摆哪：贴墙那侧钉死在屏幕边，沿墙方向夹进工作区
-function wallFrame(pet, wall, along) {
+// 墙窗口该摆哪：贴墙那侧钉死在屏幕边，沿墙方向夹进工作区。
+// 窗口沿墙方向比龙长得多（给火留射程），所以夹的是「龙身」：窗口允许探出屏幕
+// 半个射程，否则大龙上墙后几乎没有可爬的行程。
+//
+// along 一律是「龙身沿墙的起点」的屏幕坐标（顶墙是 x，左右墙是 y），不是窗口坐标。
+// 窗口坐标 = along - wm.along。所有吸墙入口（拖拽 / 甩 / 飞行 / 调试）都按这个口径传，
+// 否则龙身上墙后会沿墙窜出 (along - 原来那个边距) 那么远 —— 左右墙约 0.48W + 24px。
+function wallFrame(pet, wall, bodyAlong) {
   const win = pet.win;
   const [wx, wy] = win && !win.isDestroyed() ? win.getPosition() : [0, 0];
   const wm = wallMetrics(wall);
   const area = pickArea(wx + wm.winW / 2, wy + wm.winH / 2);
   if (wall === 'top') {
     const min = area.x;
-    const max = Math.max(min, area.x + area.width - wm.winW);
-    return { wm, winX: clamp(Math.round(along), min, max), winY: area.y };
+    const max = Math.max(min, area.x + area.width - wm.w);
+    const along = clamp(Math.round(bodyAlong), min, max);
+    return { wm, along, winX: along - wm.along, winY: area.y };
   }
   const min = area.y;
-  const max = Math.max(min, area.y + area.height - wm.winH);
+  const max = Math.max(min, area.y + area.height - wm.w);
+  const along = clamp(Math.round(bodyAlong), min, max);
   return {
     wm,
+    along,
     winX: wall === 'left' ? area.x : area.x + area.width - wm.winW,
-    winY: clamp(Math.round(along), min, max),
+    winY: along - wm.along,
   };
 }
 
@@ -178,10 +246,12 @@ function floorCoordsFromWall(pet) {
   const wall = pet.roam.wall;
   const [wx, wy] = pet.win.getPosition();
   const wm = wallMetrics(wall);
-  const m = metrics(false);
+  const winW = wm.winW;
+  const winH = wm.winH;
+  const m = metrics();
   const footX =
-    wall === 'left' ? wx + WALL_PAD_FOOT : wall === 'right' ? wx + wm.winW - WALL_PAD_FOOT : wx + wm.winW / 2;
-  const footY = wall === 'top' ? wy + WALL_PAD_FOOT : wy + wm.winH / 2;
+    wall === 'left' ? wx + WALL_PAD_FOOT : wall === 'right' ? wx + winW - WALL_PAD_FOOT : wx + winW / 2;
+  const footY = wall === 'top' ? wy + WALL_PAD_FOOT : wy + winH / 2;
   return { x: Math.round(footX - m.side - m.w / 2), y: Math.round(footY - m.top - m.h) };
 }
 
@@ -273,8 +343,9 @@ function pickArea(cx, cy) {
   return areaCache;
 }
 
-// 窗口左上角的合法范围 —— 约束的是「龙身」而不是整个窗口：
-// 喷火时窗口会撑开一大圈透明区域，那部分允许跑到屏幕外，龙本体不许。
+// 窗口左上角（BrowserWindow 的 x/y）的合法范围。
+// 和 bodyBounds 是同一件事的两种坐标写法：这里入参/出参都是窗口坐标，
+// 内部把透明边减掉，所以窗口可以探出屏幕，龙本体留在工作区里。
 function boundsFor(m, origin) {
   const mm = m || metrics(false);
   const [x, y] = origin || [0, 0];
@@ -284,6 +355,20 @@ function boundsFor(m, origin) {
   const maxX = Math.max(minX, area.x + area.width - mm.side - mm.w);
   const minY = area.y - mm.top;
   const maxY = Math.max(minY, area.y + area.height - BOTTOM_GAP - mm.top - mm.h);
+  return { minX, maxX, minY, maxY, faceRoom: Math.round(mm.w * 0.6), canStick: true };
+}
+
+// 「龙身」坐标（= 窗口坐标 + 固定边距）下的可动范围。
+// 边界必须落在龙身上：窗口左右各有 0.72W 的透明边、上面有 0.62H，
+// 这些边允许跑到屏幕外，但龙本体不行 —— 拿窗口坐标去约束龙身，
+// 龙就会往屏幕边「里」钻（钻进墙里 / 脚悬在半空）。
+function bodyBounds(m, [bx, by]) {
+  const mm = m || metrics();
+  const area = pickArea(bx + mm.w / 2, by + mm.h / 2);
+  const minX = area.x;
+  const maxX = Math.max(minX, area.x + area.width - mm.w);
+  const minY = area.y;
+  const maxY = Math.max(minY, area.y + area.height - BOTTOM_GAP - mm.h);
   return { minX, maxX, minY, maxY, faceRoom: Math.round(mm.w * 0.6), canStick: true };
 }
 
@@ -331,7 +416,11 @@ function makePet(saved) {
     y: saved && Number.isFinite(saved.y) ? saved.y : null,
     heartbeatAt: 0,
     fireUntil: 0, // 火焰（含余烬）还需要撑窗到什么时候
+    fireFrameKey: null, // 上次下发给渲染层的窗口几何，变了才再发
+    wallFireUntil: 0, // 墙上喷火（含余烬）还需要撑窗到什么时候
+    wallShiftCur: 0, // 墙上撑窗时下发给渲染层的锚点补偿
     stretchUntil: 0, // 伸展动作（含位移收尾）还需要撑窗到什么时候
+    lastState: '', // 上一帧的行为状态，用来抓「刚开喷」那一帧
   };
   if (state.sleepy) roamCore.sleepNow(pet.roam, Date.now());
   return pet;
@@ -357,30 +446,15 @@ function getConfig(pet) {
     facing: pet ? pet.roam.facing : -1,
     state: pet ? pet.roam.state : 'walk',
     wall: pet ? pet.roam.wall || null : null,
+    wallShift: pet ? pet.wallShiftCur || 0 : 0, // 墙上喷火撑窗时锚点补偿（相对窗口中心）
   };
 }
 
 // ---------------------------------------------------------------- 撑开窗口
-// 龙的位置（水平中心 + 脚底）在切换前后必须一模一样，否则会看到它「跳」一下。
-// mode: 'normal' | 'fire' | 'stretch'
+// 历史遗留：以前喷火/伸展会把窗口撑大再收回。现在窗口尺寸恒定（见上方 WIN_* 注释），
+// 这里只记一下当前姿态，不再碰窗口几何 —— 改尺寸就是「闪一下」的来源。
 function applyPad(pet, mode) {
-  if (mode === pet.padMode) return;
-  const win = pet.win;
-  if (!win || win.isDestroyed() || pet.dragging) return;
-
-  const before = metrics(pet.padMode);
-  const [wx, wy] = win.getPosition();
-
   pet.padMode = mode;
-  const after = metrics(mode);
-
-  // 左右对称撑开、只往上长 → 只按边距差平移，纯整数运算，反复撑开收回也不会累积漂移
-  const nx = wx - (after.side - before.side);
-  const ny = wy - (after.top - before.top);
-
-  win.setBounds({ x: nx, y: ny, width: after.winW, height: after.winH });
-  // roamPos / pet.x/y 记的是龙身坐标，撑窗不改变龙身位置，这里什么都不用改
-  markDirty();
 }
 
 // 切体型 / 哄睡：龙脚底与水平中心保持不动（它站在地上）。
@@ -408,7 +482,7 @@ function relayout(pet) {
   const [wx, wy] = win.getPosition();
   const [cw, ch] = win.getSize();
   const centerX = wx + cw / 2; // 左右边距对称，窗口中心就是龙的中心
-  const footY = wy + ch - PAD_NORMAL.bottom;
+  const footY = wy + ch - PAD_BOTTOM;
 
   const after = metrics(false);
   const target = clampToWorkArea(
@@ -475,17 +549,24 @@ function switchFrame(pet, wall) {
   pet.wallMode = wall;
   pet.lastMotion = '';
   if (wall) {
+    pet.wallFireUntil = 0; // 刚上墙别带着上一段火硬撑
+    pet.wallShiftCur = 0;
+    // wallPos 存的是龙身沿墙起点；wallFrame 负责换算成窗口坐标（沿墙方向要减掉 along）
     const f = wallFrame(pet, wall, pet.roam.wallPos);
-    pet.roam.wallPos = wall === 'top' ? f.winX : f.winY;
+    pet.roam.wallPos = f.along;
     win.setBounds({ x: f.winX, y: f.winY, width: f.wm.winW, height: f.wm.winH });
+    // 墙上 roamPos 只做占位（stepWall 不读它），真正的位置是 wallPos + 窗口
     pet.roamPos = { x: f.winX, y: f.winY };
   } else {
-    const m = metrics(false);
+    const m = metrics();
     const [wx, wy] = win.getPosition();
-    const from = pet.roamPos || { x: wx, y: wy };
-    const safe = clampToWorkArea(from.x, from.y, m);
-    win.setBounds({ x: safe.x, y: safe.y, width: m.winW, height: m.winH });
-    pet.roamPos = { x: safe.x, y: safe.y };
+    // roamPos 是龙身坐标：下墙时主进程已经换算好；没有就用当前窗口位置补
+    const from = pet.roamPos || { x: wx + m.side, y: wy + m.top };
+    const bb = bodyBounds(m, [from.x, from.y]);
+    const bx = Math.round(clamp(from.x, bb.minX, bb.maxX));
+    const by = Math.round(clamp(from.y, bb.minY, bb.maxY));
+    win.setBounds({ x: bx - m.side, y: by - m.top, width: m.winW, height: m.winH });
+    pet.roamPos = { x: bx, y: by };
   }
   win.webContents.send('pet:config', getConfig(pet));
   markDirty();
@@ -501,16 +582,18 @@ function tickPet(pet, dt, now) {
   // 墙上待够了：整只掉回地面。先把坐标换算成横窗口坐标，再走通用换框逻辑
   if (pet.roam.wall && now >= pet.roam.wallUntil) {
     const wall = pet.roam.wall;
-    const pos = floorCoordsFromWall(pet);
-    const b = boundsFor(metrics(false), [pos.x, pos.y]);
-    const fx = clamp(pos.x, b.minX, b.maxX);
-    const fy = clamp(pos.y, b.minY, b.maxY);
+    const m0 = metrics();
+    const pos = floorCoordsFromWall(pet); // 窗口坐标
+    // 换算到龙身坐标再夹：否则龙会带着一整个透明边距沉到屏幕外面
+    const bb = bodyBounds(m0, [pos.x + m0.side, pos.y + m0.top]);
+    const bx0 = clamp(pos.x + m0.side, bb.minX, bb.maxX);
+    const by0 = clamp(pos.y + m0.top, bb.minY, bb.maxY);
     roamCore.leaveWall(pet.roam);
-    roamCore.fall(pet.roam, b.maxY - fy);
+    roamCore.fall(pet.roam, bb.maxY - by0);
     // 蹬墙一小步，别直直贴着墙皮往下蹭
     pet.roam.vx = wall === 'left' ? 70 : wall === 'right' ? -70 : pet.roam.rng() < 0.5 ? -70 : 70;
     pet.roam.wallCooldownUntil = now + WALL_DROP_COOLDOWN;
-    pet.roamPos = { x: fx, y: fy };
+    pet.roamPos = { x: bx0, y: by0 };
   }
 
   // 换框（吸上墙 / 掉离墙 / 飞行吸附的下一帧）
@@ -524,81 +607,82 @@ function tickPet(pet, dt, now) {
     return;
   }
 
-  const mNormal = metrics(false);
-  // 撑窗只是边距变大，龙身坐标 = 窗口坐标 + 边距差
-  const padDelta = (mode) => {
-    if (mode === 'normal') return { side: 0, top: 0 };
-    const m = metrics(mode);
-    return { side: m.side - mNormal.side, top: m.top - mNormal.top };
-  };
-
+  // 窗口尺寸恒定，龙身坐标 = 窗口坐标 + 固定的边距
+  const m = metrics();
   let [wx, wy] = win.getPosition();
-  let d = padDelta(pet.padMode);
-  // roamPos 记的永远是「龙身」左上角（正常边距坐标系）。
-  // 喷火撑窗时窗口左上角会往左上偏，要换算回龙身坐标再喂给行为逻辑，
-  // 不然地面线会跟着窗口一起错位 —— 龙就沉到地下面去了。
-  const bx = wx + d.side;
-  const by = wy + d.top;
+  const bx = wx + m.side;
+  const by = wy + m.top;
   // 位置被外部改过（拖拽、切体型、系统挪动）就重新对齐浮点游标
   if (!pet.roamPos || Math.abs(Math.round(pet.roamPos.x) - bx) > 1 || Math.abs(Math.round(pet.roamPos.y) - by) > 1) {
     pet.roamPos = { x: bx, y: by };
   }
 
-  const r = roamCore.step(pet.roam, pet.roamPos, boundsFor(mNormal, [bx, by]), dt, now, active);
+  const r = roamCore.step(pet.roam, pet.roamPos, bodyBounds(m, [bx, by]), dt, now, active);
   // 坐标一旦坏了就重置，不能让龙定死在 NaN 上
   if (!Number.isFinite(r.x) || !Number.isFinite(r.y)) {
     pet.roamPos = null;
     return;
   }
 
-  // 喷火：整个动作时长 + 余烬尾巴，都要留在「撑开」的窗口里。
-  // 手动戳出来的那口小火也算 —— 不然它一冒头就被正常窗口的边切掉。
+  // 喷火：整个动作时长 + 余烬尾巴（窗口不用再撑，只用来判断要不要喂 fire-frame）
   if (r.state === 'breathe') {
+    // 开喷的第一帧先看方向：前方贴屏幕边就掉头，别对着墙喷（否则火被收到看不见）
+    if (pet.lastState !== 'breathe') {
+      const area = pickArea(r.x + m.w / 2, r.y + m.h / 2);
+      if (faceOpenSide(pet, r.x, area, m)) r.facing = pet.roam.facing;
+    }
     pet.fireUntil = Math.max(pet.fireUntil, now + Math.max(600, r.duration || 0) + FLAME_TAIL);
   }
-  // 伸展：抬起来的那一段不能顶出窗口上沿，动作结束后位移还在衰减，多撑一会儿
+  pet.lastState = r.state;
   if (STRETCH_STATES.has(r.state)) {
     pet.stretchUntil = Math.max(pet.stretchUntil, now + Math.max(600, r.duration || 0) + STRETCH_TAIL);
   }
-  // 火焰要左右的空间，伸展只需要上面 —— 同时发生就让喷火优先
   const wantMode =
     active && now < pet.fireUntil ? 'fire' : active && now < pet.stretchUntil ? 'stretch' : 'normal';
-  if (wantMode !== pet.padMode) {
-    applyPad(pet, wantMode);
-    // 窗口刚换了尺寸，左上角也跟着挪了；重新取一次，别按旧边距算位置
-    [wx, wy] = win.getPosition();
-    d = padDelta(pet.padMode);
-  }
+  if (wantMode !== pet.padMode) applyPad(pet, wantMode);
   pet.roamPos = { x: r.x, y: r.y };
 
-  const nx = Math.round(r.x) - d.side;
-  const ny = Math.round(r.y) - d.top;
+  const nx = Math.round(r.x) - m.side;
+  const ny = Math.round(r.y) - m.top;
   if (nx !== wx || ny !== wy) {
     win.setPosition(nx, ny, false);
     markDirty();
   }
-  pet.x = Math.round(r.x);
-  pet.y = Math.round(r.y);
+  // pet.x / pet.y 统一存「窗口坐标」，龙身坐标只在 roamPos 里用
+  pet.x = Math.round(r.x) - m.side;
+  pet.y = Math.round(r.y) - m.top;
+  // 喷火期间把窗口位置同步给渲染层：屏幕外的像素画不出来，
+  // 不做这件事的话窗口照样撑得很大、火却从屏幕边界处被硬切掉，越大的龙损失越多。
+  if (now < pet.fireUntil) sendFireFrame(pet, win);
+  else pet.fireFrameKey = null;
   if (r.landed) win.webContents.send('pet:landed');
   sendMotion(pet, r);
   heartbeat(pet, r, now);
 }
 
-// 墙上的一帧：沿墙爬动，窗口贴死屏幕边。没有撑窗/落地那套账
+// 墙上的一帧：沿墙爬动，窗口贴死屏幕边。
+// 窗口尺寸恒定（沿墙方向一次给足喷火射程），每帧只平移 → 不会出现「闪一下」
 function tickWall(pet, dt, now, active) {
   const win = pet.win;
   const wall = pet.wallMode;
   const wm = wallMetrics(wall);
   const [wx, wy] = win.getPosition();
   const area = pickArea(wx + wm.winW / 2, wy + wm.winH / 2);
+  // 沿墙可动范围按龙身算（和地面 bodyBounds 同一个口径）：
+  // 沿墙轴 = 龙身起点/终点落在工作区里；垂直墙那根轴由 at 钉死（窗口坐标）。
   const bWall =
     wall === 'top'
-      ? { side: 'top', at: area.y, min: area.x, max: Math.max(area.x, area.x + area.width - wm.winW) }
+      ? {
+          side: 'top',
+          at: area.y,
+          min: area.x,
+          max: Math.max(area.x, area.x + area.width - wm.w),
+        }
       : {
           side: wall,
           at: wall === 'left' ? area.x : area.x + area.width - wm.winW,
           min: area.y,
-          max: Math.max(area.y, area.y + area.height - wm.winH),
+          max: Math.max(area.y, area.y + area.height - wm.w),
         };
   const r = roamCore.step(pet.roam, pet.roamPos, { wall: bWall }, dt, now, active);
   if (!Number.isFinite(r.x) || !Number.isFinite(r.y)) {
@@ -606,14 +690,45 @@ function tickWall(pet, dt, now, active) {
     return;
   }
   pet.roamPos = { x: r.x, y: r.y };
-  const nx = Math.round(r.x);
-  const ny = Math.round(r.y);
-  if (nx !== wx || ny !== wy) {
+  let nx, ny;
+  const nw = wm.winW;
+  const nh = wm.winH;
+  // 沿墙方向：龙身坐标 - along = 窗口坐标（窗口两头各多出 along，留给火）
+  if (wall === 'top') {
+    nx = Math.round(r.x) - wm.along;
+    ny = bWall.at;
+  } else {
+    ny = Math.round(r.y) - wm.along;
+    nx = bWall.at;
+  }
+  if (r.state === 'breathe') {
+    // 开喷第一帧看方向：沿着墙喷到角落照样会被零裁切收成「张嘴不喷」，
+    // 跟地面一样掉个头再喷。龙身在墙上就从 along 开始占 w 那么长。
+    if (pet.lastState !== 'breathe') {
+      const alongStart = wall === 'top' ? r.x : r.y;
+      if (faceOpenSideOnWall(pet, alongStart, wall, area, wm.w)) r.facing = pet.roam.facing;
+    }
+    // 喷火：动作时长 + 余烬尾巴都要留在撑开的窗口里
+    pet.wallFireUntil = Math.max(pet.wallFireUntil, now + Math.max(600, r.duration || 0) + FLAME_TAIL);
+  }
+  pet.lastState = r.state;
+  const fireOn = active && now < pet.wallFireUntil;
+  const shift = 0;
+  const [cw, ch] = win.getSize();
+  if (cw !== nw || ch !== nh) {
+    win.setBounds({ x: nx, y: ny, width: nw, height: nh });
+  } else if (nx !== wx || ny !== wy) {
     win.setPosition(nx, ny, false);
-    markDirty();
+  }
+  if ((pet.wallShiftCur || 0) !== shift) {
+    pet.wallShiftCur = shift;
+    win.webContents.send('pet:config', getConfig(pet));
   }
   pet.x = nx;
   pet.y = ny;
+  // 墙上喷火同理：把窗口几何喂给渲染层，它会按旋转后的方向自己量余量
+  if (fireOn) sendFireFrame(pet, win);
+  else pet.fireFrameKey = null;
   sendMotion(pet, r);
   heartbeat(pet, r, now);
 }
@@ -872,18 +987,24 @@ function stopDragLoop(pet) {
   pet.dragVel = null;
   pet.dragLast = null;
 
-  // 松手贴边 → 吸上墙（顶/左/右，挑最近的那面）
+  // 松手贴边 → 吸上墙（顶/左/右，挑最近的那面）。
+  // 判据用「龙身」的边到屏幕边的距离，不是脚底/身体中心：
+  // 用脚底的话必须把龙整个拖到屏幕上方（看不见了）才可能吸天花板，
+  // 位置也会跟松手的地方差半条龙。
+  const bodyX = x + m.side;
+  const bodyY = y + m.top;
   const near = [
-    ['top', footY - area.y],
-    ['left', footX - area.x],
-    ['right', area.x + area.width - footX],
+    ['top', bodyY - area.y],
+    ['left', bodyX - area.x],
+    ['right', area.x + area.width - (bodyX + m.w)],
   ]
     .filter(([, d]) => d <= WALL_SNAP)
     .sort((a, b) => a[1] - b[1]);
 
   if (near.length) {
     const side = near[0][0];
-    roamCore.stickWall(pet.roam, side, side === 'top' ? x : y, Date.now());
+    // 传龙身沿墙起点（顶墙 = 龙身 x，左右墙 = 龙身 y），wallFrame 再换算成窗口坐标
+    roamCore.stickWall(pet.roam, side, side === 'top' ? bodyX : bodyY, Date.now());
     // wallMode 保持旧值不动：下一帧 tick 发现 roam.wall 变了，会走换框逻辑把窗口摆到位
     saveState();
     win.webContents.send('pet:drag-end');
@@ -919,7 +1040,8 @@ function stopDragLoop(pet) {
     roamCore.reset(pet.roam, now);
     roamCore.fall(pet.roam, b.maxY - safe.y);
   }
-  pet.roamPos = { x: safe.x, y: safe.y };
+  // roamPos 记龙身坐标（safe 是窗口坐标）
+  pet.roamPos = { x: safe.x + m.side, y: safe.y + m.top };
   win.webContents.send('pet:drag-end');
 }
 
@@ -1167,6 +1289,21 @@ ipcMain.on('pet:drag-stop', (event) => {
   if (pet) stopDragLoop(pet);
 });
 
+// 手动喷火（戳一下）：先把当前动作停住 —— 龙还在走/爬的话，火嘴会跟着窗口一路溜走。
+// 墙上也喷：火沿墙喷，墙窗口两头本来就各留了 along 的射程，够喷；
+// 只是火的账走 wallFireUntil（tickWall 才发 fire-frame），地面的账走 fireUntil。
+function pokePet(pet, now) {
+  if (!pet || !pet.roam) return;
+  const t = now || Date.now();
+  roamCore.halt(pet.roam, t, 750);
+  if (pet.wallMode) {
+    pet.wallFireUntil = Math.max(pet.wallFireUntil, t + 700 + FLAME_TAIL);
+    if (pet.win && !pet.win.isDestroyed()) sendFireFrame(pet, pet.win); // 第一口就按实际余量收射程
+    return;
+  }
+  pet.fireUntil = Math.max(pet.fireUntil, t + 700);
+}
+
 // 被戳：睡着就叫醒（顺便恢复大小），醒着就吐口小火
 ipcMain.on('pet:poke', (event) => {
   const pet = petOf(event.sender);
@@ -1175,10 +1312,7 @@ ipcMain.on('pet:poke', (event) => {
     setSleepy(false);
     return;
   }
-  if (pet.roam.wall) return; // 墙上不喷火（窗口几何是另一套账），渲染层自己抖一下
-  // 手动喷火：当前动作先停下 —— 龙还在走的话，火的位置会跟着窗口飘
-  pet.fireUntil = Math.max(pet.fireUntil, Date.now() + 700);
-  roamCore.halt(pet.roam, Date.now(), 750);
+  pokePet(pet);
 });
 
 ipcMain.on('pet:save-position', (event) => {
@@ -1272,13 +1406,15 @@ if (!gotLock) {
       state,
       metrics,
       boundsFor,
+      bodyBounds,
       centerAllPets,
       // 测试/排查用：把第 i 条龙吸到某面墙上 / 让它立刻掉下来
       stickWallFor: (i, side) => {
         const pet = pets[i];
         if (!pet || !pet.win || pet.win.isDestroyed()) return 'no pet';
         const [x, y] = pet.win.getPosition();
-        roamCore.stickWall(pet.roam, side, side === 'top' ? x : y, Date.now());
+        const m = metrics(false);
+        roamCore.stickWall(pet.roam, side, side === 'top' ? x + m.side : y + m.top, Date.now());
         return pet.roam.wall;
       },
       dropWallFor: (i) => {

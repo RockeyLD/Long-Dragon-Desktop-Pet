@@ -1,7 +1,7 @@
 {
   "name": "long-dragon-desktop-pet",
   "productName": "Long Dragon Desktop Pet",
-  "version": "0.2.3",
+  "version": "0.2.11",
   "description": "A transparent always-on-top desktop pet dragon.",
   "main": "src/main.js",
   "scripts": {
