@@ -92,7 +92,66 @@ const st = {
   stretchW: 0,
   wall: null, // null = 地面 / 'left' | 'right' | 'top' = 吸在墙上（整条龙旋转着画）
   manual: false, // 开发截图时由 __devStep 接管时间轴
+  mode: '2d', // '2d' = 逐列变形画布 / '3d' = 三维模型（见 3d/pet3d.js）
+  stateDur: 0, // 主进程下发的当前动作时长（ms），转交给 3D 层
 };
+
+// ------------------------------------------------------------ 3D 模式桥
+// pet3d.js 是延迟加载的 ES module：它加载完成前先把调用排队，就绪后再按序回放
+const bridge3d = {
+  queue: [],
+  send(name, ...args) {
+    const p = window.Pet3D;
+    if (p && typeof p[name] === 'function') return p[name](...args);
+    if (name !== 'hitTest') this.queue.push([name, args]);
+    return undefined;
+  },
+  flush() {
+    const p = window.Pet3D;
+    if (!p) return;
+    const q = this.queue;
+    this.queue = [];
+    for (const [name, args] of q) {
+      if (typeof p[name] === 'function') p[name](...args);
+    }
+  },
+};
+window.addEventListener('pet3d-ready', () => bridge3d.flush());
+
+function snap3d() {
+  return {
+    mode: st.mode,
+    W: st.W,
+    facing: st.facingTarget,
+    state: st.dragging ? 'walk' : st.state,
+    duration: st.stateDur || 0,
+    wall: st.wall,
+    wallShift: st.wallShift,
+    dragging: st.dragging,
+  };
+}
+
+function push3d() {
+  bridge3d.send('sync', snap3d());
+}
+
+function setMode(mode) {
+  const m = mode === '3d' ? '3d' : '2d';
+  if (m === st.mode) return;
+  st.mode = m;
+  if (m === '3d') {
+    breathLeft = 0; // 2D 火焰账不跨模式延续
+    // 3D 模型懒加载：第一帧画出来之前继续显示 2D，避免中间空一下
+    const p = window.Pet3D;
+    if (p && typeof p.probe === 'function' && p.probe().running) canvas.style.display = 'none';
+  } else {
+    canvas.style.display = 'block';
+  }
+}
+// 3D 第一帧就绪：这时才把 2D 画布收起来
+window.addEventListener('pet3d-started', () => {
+  if (st.mode === '3d') canvas.style.display = 'none';
+});
 
 // 姿态权重，全部平滑过渡：0=无 1=完全进入该姿态
 const pose = { crouch: 0, dash: 0, breathe: 0 };
@@ -165,6 +224,7 @@ function resizeCanvas() {
   canvas.height = Math.round(CSS_H * DPR);
   canvas.style.width = CSS_W + 'px';
   canvas.style.height = CSS_H + 'px';
+  if (window.Pet3D) bridge3d.send('resize');
 }
 
 // ------------------------------------------------------------ 素材
@@ -215,6 +275,10 @@ function forwardDir() {
 }
 
 function hitTest(px, py) {
+  if (st.mode === '3d') {
+    const p = window.Pet3D;
+    return !!(p && typeof p.hitTest === 'function' && p.hitTest(px, py));
+  }
   if (!hitMask) return false;
   const W = st.W;
   const H = st.H;
@@ -545,6 +609,7 @@ function applyState(state, durationMs) {
   // 被拎着的时候只乖乖走路：主进程重发的 config/motion 不许把抓起来前的动作续播出来
   if (st.dragging) state = 'walk';
   st.state = state;
+  st.stateDur = durationMs || 0;
   if (state === 'breathe') startBreath((durationMs || 1100) / 1000);
   else breathLeft = Math.min(breathLeft, 0.18); // 火尾自然收掉，不一刀切断
 }
@@ -698,6 +763,7 @@ window.addEventListener('mousemove', (e) => {
       st.state = 'walk';
       breathLeft = Math.min(breathLeft, 0.18);
       document.body.style.cursor = 'grabbing';
+      push3d();
       window.petAPI.dragStart();
     }
   }
@@ -728,11 +794,13 @@ window.addEventListener('mouseup', () => {
     dragStarted = false;
     st.dragging = false;
     document.body.style.cursor = 'grab';
+    push3d();
     window.petAPI.dragStop();
   } else if (performance.now() - downTime < 600) {
     // 戳一下：抖一下 + 喷口小火（墙上也喷 —— 渲染坐标系整体旋转，火跟着坐标走）
     st.squash = 0.45;
     spawnPuff();
+    bridge3d.send('poke');
     window.petAPI.poke();
   }
 });
@@ -742,6 +810,7 @@ window.addEventListener('blur', () => {
     pointerDown = false;
     dragStarted = false;
     st.dragging = false;
+    push3d();
     window.petAPI.dragStop();
   }
 });
@@ -761,6 +830,7 @@ function motionFacing(f) {
 
 // ------------------------------------------------------------ 配置
 window.petAPI.onConfig((cfg) => {
+  if (cfg.mode) setMode(cfg.mode);
   if (cfg.dragonWidth && cfg.dragonWidth !== st.W) {
     st.W = cfg.dragonWidth;
     rebuildDragon();
@@ -779,12 +849,14 @@ window.petAPI.onConfig((cfg) => {
     st.facingTarget = motionFacing(cfg.facing);
   }
   if (cfg.state) applyState(cfg.state, 0);
+  push3d();
 });
 
 // 主进程每换一个动作/朝向就发一次
 window.petAPI.onMotion((m) => {
   if (typeof m.facing === 'number') st.facingTarget = motionFacing(m.facing);
   if (m.state) applyState(m.state, m.duration);
+  push3d();
 });
 
 // 喷火期间主进程会持续下发「窗口在屏幕上的位置 + 工作区」，
@@ -799,26 +871,30 @@ window.petAPI.onFireFrame((fr) => {
     aw: Number(fr.aw) || 0,
     ah: Number(fr.ah) || 0,
   };
+  bridge3d.send('setFireFrame', fireFrame);
 });
 
 // 落地：压一下再弹回
 window.petAPI.onLanded(() => {
   st.squash = 1;
+  bridge3d.send('landed');
 });
 
 window.petAPI.onDragEnd(() => {
   st.dragging = false;
   st.state = 'rest';
   breathLeft = 0;
+  push3d();
 });
 
 // ------------------------------------------------------------ 启动
 function boot() {
   resizeCanvas();
   dragonImg = new Image();
-  dragonImg.onload = () => {
+    dragonImg.onload = () => {
     buildHitMask();
     rebuildDragon();
+    push3d();
     window.petAPI.ready();
 
     let last = performance.now();
@@ -829,8 +905,10 @@ function boot() {
       // manual = 截图工具接管了时间轴，别让真实时间的这一帧把画面覆盖掉
       if (!st.manual) {
         update(dt, t);
-        updateFlames(dt);
-        render(t);
+        if (st.mode !== '3d') {
+          updateFlames(dt);
+          render(t);
+        }
       }
       requestAnimationFrame(loop);
     }
@@ -863,10 +941,12 @@ window.__devResume = () => {
 window.__setWidth = (w) => {
   st.W = w;
   if (dragonImg && dragonImg.complete) rebuildDragon();
+  push3d();
 };
 window.__forceFacing = (v) => {
   st.facing = v;
   st.facingTarget = v;
+  push3d();
 };
 // 截图/测试用：假装「沿喷火方向只剩 v 像素」（v=Infinity 表示不限）
 window.__setFireRoom = (v) => {
@@ -922,6 +1002,7 @@ window.__inkBottom = () => {
 window.__probe = () => ({
   W: st.W,
   H: st.H,
+  mode: st.mode,
   facing: st.facing,
   facingTarget: st.facingTarget,
   state: st.state,

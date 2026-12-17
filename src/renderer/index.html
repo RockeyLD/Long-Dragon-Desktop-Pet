@@ -8,7 +8,10 @@
   <body>
     <div id="stage">
       <canvas id="pet"></canvas>
+      <canvas id="pet3d"></canvas>
     </div>
     <script src="pet.js"></script>
+    <!-- 3D 模式：首次切到 3D 才真正加载 three / 模型（见 3d/pet3d.js） -->
+    <script type="module" src="3d/pet3d.js"></script>
   </body>
 </html>

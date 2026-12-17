@@ -31,6 +31,7 @@ A little dragon that lives on your screen: it walks, flies, breathes fire, climb
 - 🐲 Keep up to 8 dragons at once, line them all up in a row
 - 🌙 Sleepy mode: everyone lies down at half size, out of the way
 - 🌐 UI in English or 中文 (switch in the menu)
+- 🧊 3D model mode — switch in the menu under **Style** (defaults to the 2D sprite)
 
 ## 🛠 Run from source
 

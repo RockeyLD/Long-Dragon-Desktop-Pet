@@ -54,6 +54,7 @@ let summonWin = null;
 const state = {
   v: STATE_VERSION,
   scale: 's',
+  mode: '2d', // '2d'（默认，平面贴图）/ '3d'（三维模型）
   roaming: true,
   pinned: true,
   sleepy: false,
@@ -72,6 +73,9 @@ const TEXT = {
     summon: (n, max) => `Summon / send away dragons… (${n}/${max})`,
     lineup: 'Line them up in a row',
     size: 'Size',
+    mode: 'Style',
+    mode2d: '2D sprite',
+    mode3d: '3D model',
     pinned: 'Always on top',
     checkUpdates: 'Check for updates…',
     quit: 'Quit Long Dragon Desktop Pet',
@@ -84,6 +88,9 @@ const TEXT = {
     summon: (n, max) => `召唤 / 送走龙…（${n}/${max}）`,
     lineup: '让它们回来站成一排',
     size: '体型',
+    mode: '模式',
+    mode2d: '2D 平面',
+    mode3d: '3D 模型',
     pinned: '始终置顶',
     checkUpdates: '检查更新…',
     quit: '退出 Long Dragon Desktop Pet',
@@ -265,6 +272,7 @@ function loadState() {
     const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
     if (parsed.v !== STATE_VERSION) throw new Error('old');
     state.scale = SCALE_PRESETS[parsed.scale] ? parsed.scale : 's';
+    state.mode = parsed.mode === '3d' ? '3d' : '2d'; // 老存档没有 mode → 默认 2D
     state.roaming = parsed.roaming !== false;
     state.pinned = parsed.pinned !== false;
     state.sleepy = parsed.sleepy === true;
@@ -286,6 +294,7 @@ function snapshot() {
   return {
     v: STATE_VERSION,
     scale: state.scale,
+    mode: state.mode,
     roaming: state.roaming,
     pinned: state.pinned,
     sleepy: state.sleepy,
@@ -434,6 +443,7 @@ function getConfig(pet) {
   const m = metrics(false);
   return {
     scale: state.scale,
+    mode: state.mode,
     dragonWidth: m.w,
     roaming: state.roaming,
     sleepy: state.sleepy,
@@ -869,6 +879,17 @@ function applyScale(key) {
   refreshTrayMenu();
 }
 
+function applyMode(mode) {
+  const m = mode === '3d' ? '3d' : '2d';
+  if (state.mode === m) return;
+  state.mode = m;
+  saveState();
+  for (const pet of pets) {
+    if (pet.win && !pet.win.isDestroyed()) pet.win.webContents.send('pet:config', getConfig(pet));
+  }
+  refreshTrayMenu();
+}
+
 function applyPin(pinned) {
   state.pinned = pinned;
   for (const pet of pets) {
@@ -1110,6 +1131,10 @@ function setLang(lang) {
 
 function buildMenuTemplate() {
   const zh = state.lang === 'zh';
+  const modeItems = [
+    { label: tr('mode2d'), type: 'radio', checked: state.mode !== '3d', click: () => applyMode('2d') },
+    { label: tr('mode3d'), type: 'radio', checked: state.mode === '3d', click: () => applyMode('3d') },
+  ];
   const scaleItems = Object.entries(SCALE_PRESETS).map(([key, preset]) => ({
     label: zh
       ? `${preset.label}（${preset.width}px）`
@@ -1144,6 +1169,7 @@ function buildMenuTemplate() {
     { label: tr('lineup'), click: () => centerAllPets() },
     { type: 'separator' },
     { label: tr('size'), submenu: scaleItems },
+    { label: tr('mode'), submenu: modeItems },
     {
       label: tr('pinned'),
       type: 'checkbox',

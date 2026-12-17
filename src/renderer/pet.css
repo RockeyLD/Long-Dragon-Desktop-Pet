@@ -21,10 +21,15 @@ body {
   height: 100%;
 }
 
-#pet {
+#pet,
+#pet3d {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+}
+
+#pet3d {
+  display: none;
 }
